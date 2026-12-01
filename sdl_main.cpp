@@ -27,7 +27,7 @@
 #include <unicode/utext.h>
 #include <vulkan/vulkan.h>
 
-struct RectInstanceData
+struct RectInstance
 {
   float rect_position[2];
   float rect_size[2];
@@ -354,7 +354,7 @@ UniqueGPUTexture CreateGPUTexture(SDL_GPUDevice *device,
 
 struct GPUTransferBufferDeleter
 {
-  SDL_GPUDevice *device_ctx;
+  SDL_GPUDevice *gpu_device;
   void operator()(SDL_GPUTransferBuffer *transferBuffer) const;
 };
 using UniqueGPUTransferBuffer =
@@ -362,19 +362,19 @@ using UniqueGPUTransferBuffer =
 void GPUTransferBufferDeleter::operator()(
     SDL_GPUTransferBuffer *transferBuffer) const
 {
-  SDL_ReleaseGPUTransferBuffer(device_ctx, transferBuffer);
+  SDL_ReleaseGPUTransferBuffer(gpu_device, transferBuffer);
 }
 
 struct GPUTransferBufferUnmapper
 {
-  SDL_GPUDevice *device_ctx;
+  SDL_GPUDevice *gpu_device;
   SDL_GPUTransferBuffer *transfer_buffer;
   void operator()(void *mappedBuffer) const;
 };
 using UniqueGPUMappedBuffer = std::unique_ptr<void, GPUTransferBufferUnmapper>;
 void GPUTransferBufferUnmapper::operator()(void *mappedBuffer) const
 {
-  SDL_UnmapGPUTransferBuffer(device_ctx, transfer_buffer);
+  SDL_UnmapGPUTransferBuffer(gpu_device, transfer_buffer);
 }
 
 UniqueGPUTransferBuffer CreateGPUTransferBuffer(SDL_GPUDevice *device,
@@ -410,13 +410,13 @@ MapGPUTransferBuffer(SDL_GPUDevice *device,
 
 struct GPUBufferDeleter
 {
-  SDL_GPUDevice *device_ctx;
+  SDL_GPUDevice *gpu_device;
   void operator()(SDL_GPUBuffer *buffer) const;
 };
 using UniqueGPUBuffer = std::unique_ptr<SDL_GPUBuffer, GPUBufferDeleter>;
 void GPUBufferDeleter::operator()(SDL_GPUBuffer *buffer) const
 {
-  SDL_ReleaseGPUBuffer(device_ctx, buffer);
+  SDL_ReleaseGPUBuffer(gpu_device, buffer);
 }
 
 UniqueGPUBuffer CreateGPUBuffer(SDL_GPUDevice *device,
@@ -433,7 +433,7 @@ UniqueGPUBuffer CreateGPUBuffer(SDL_GPUDevice *device,
 
 struct GPUGraphicsPipelineDeleter
 {
-  SDL_GPUDevice *device_ctx;
+  SDL_GPUDevice *gpu_device;
   void operator()(SDL_GPUGraphicsPipeline *pipeline) const;
 };
 using UniqueGPUGraphicsPipeline =
@@ -441,7 +441,7 @@ using UniqueGPUGraphicsPipeline =
 void GPUGraphicsPipelineDeleter::operator()(
     SDL_GPUGraphicsPipeline *pipeline) const
 {
-  SDL_ReleaseGPUGraphicsPipeline(device_ctx, pipeline);
+  SDL_ReleaseGPUGraphicsPipeline(gpu_device, pipeline);
 }
 
 UniqueGPUGraphicsPipeline
@@ -472,19 +472,18 @@ RectInstanceVertexInfo::RectInstanceVertexInfo()
   std::get<0>(vertex_attributes).location = 0;
   std::get<0>(vertex_attributes).buffer_slot = 0;
   std::get<0>(vertex_attributes).format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
-  std::get<0>(vertex_attributes).offset =
-      offsetof(RectInstanceData, rect_position);
+  std::get<0>(vertex_attributes).offset = offsetof(RectInstance, rect_position);
   std::get<1>(vertex_attributes).location = 1;
   std::get<1>(vertex_attributes).buffer_slot = 0;
   std::get<1>(vertex_attributes).format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
-  std::get<1>(vertex_attributes).offset = offsetof(RectInstanceData, rect_size);
+  std::get<1>(vertex_attributes).offset = offsetof(RectInstance, rect_size);
   std::get<2>(vertex_attributes).location = 2;
   std::get<2>(vertex_attributes).buffer_slot = 0;
   std::get<2>(vertex_attributes).format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4;
-  std::get<2>(vertex_attributes).offset = offsetof(RectInstanceData, uv_rect);
+  std::get<2>(vertex_attributes).offset = offsetof(RectInstance, uv_rect);
 
   vertex_buffer_descriptions.slot = 0;
-  vertex_buffer_descriptions.pitch = sizeof(RectInstanceData);
+  vertex_buffer_descriptions.pitch = sizeof(RectInstance);
   vertex_buffer_descriptions.input_rate = SDL_GPU_VERTEXINPUTRATE_INSTANCE;
   vertex_buffer_descriptions.instance_step_rate = 0;
 
@@ -691,7 +690,7 @@ CreateTexturedRectGPUGraphicsPipeline(SDL_GPUDevice *device,
 
 struct GPUComputePipelineDeleter
 {
-  SDL_GPUDevice *device_ctx;
+  SDL_GPUDevice *gpu_device;
   void operator()(SDL_GPUComputePipeline *pipeline) const;
 };
 using UniqueGPUComputePipeline =
@@ -699,7 +698,7 @@ using UniqueGPUComputePipeline =
 void GPUComputePipelineDeleter::operator()(
     SDL_GPUComputePipeline *pipeline) const
 {
-  SDL_ReleaseGPUComputePipeline(device_ctx, pipeline);
+  SDL_ReleaseGPUComputePipeline(gpu_device, pipeline);
 }
 
 UniqueGPUComputePipeline
@@ -936,11 +935,11 @@ struct GlyphShapeItem
   std::generator<GlyphCaretStep> EmitGlyphSteps();
   std::vector<GlyphClusterSection> MakeClusterSections();
 
-  UniqueGPUBuffer instance_buffer;
-  std::uint32_t instance_capacity = 0;
+  UniqueGPUBuffer rect_instances;
+  std::uint32_t rect_instances_size = 0;
 
-  void VerifyInstanceCapacity();
-  void TransferInstanceData();
+  void CreateRectInstancesBuffer();
+  void TransferRectInstances();
   void QueueVertexCopypass();
   bool VerifyAtlasCache();
 
@@ -960,6 +959,7 @@ struct CopyGlyphAtlas
 struct CopyGlyphVertices
 {
   GlyphShapeItem *shape_item;
+  SDL_GPUTransferBufferLocation transfer_source;
 };
 struct CopySelectionAreas
 {
@@ -1026,7 +1026,7 @@ struct GPUTransferBufferPool
 
   void Instantiate(SDL_GPUDevice *device);
   void Clear();
-  SDL_GPUTransferBuffer *GetCurrentBuffer();
+  SDL_GPUTransferBuffer *GetBufferByIndex(std::int64_t block_idx);
 
   void *Allocate(SDL_GPUDevice *device, std::uint32_t desired_size);
 };
@@ -1035,18 +1035,20 @@ void GPUTransferBufferPool::Instantiate(SDL_GPUDevice *device)
 {
   for (UniqueGPUTransferBuffer &transfer_block : persistent_pool)
     transfer_block = CreateGPUTransferBuffer(device, TRANSFER_CAPACITY);
-  current_block = MapGPUTransferBuffer(device, GetCurrentBuffer(), true);
+  current_block =
+      MapGPUTransferBuffer(device, GetBufferByIndex(current_block_idx), true);
 }
 
-SDL_GPUTransferBuffer *GPUTransferBufferPool::GetCurrentBuffer()
+SDL_GPUTransferBuffer *
+GPUTransferBufferPool::GetBufferByIndex(std::int64_t block_idx)
 {
-  if (current_block_idx >= 0)
+  if (block_idx >= 0)
   {
-    std::uint32_t dynamic_idx = static_cast<std::uint32_t>(current_block_idx);
+    std::uint32_t dynamic_idx = static_cast<std::uint32_t>(block_idx);
     return dynamic_pool[dynamic_idx].get();
   }
   std::uint32_t persistent_idx =
-      static_cast<std::uint32_t>(current_block_idx + PERSISTENT_POOL_LIMIT);
+      static_cast<std::uint32_t>(block_idx + PERSISTENT_POOL_LIMIT);
   return persistent_pool[persistent_idx].get();
 }
 
@@ -1110,7 +1112,7 @@ struct AppState
 
   UniqueWindow main_window;
   UniqueWindowForGPUDevice main_window_for_gpu_device;
-  UniqueGPUDevice device_ctx;
+  UniqueGPUDevice gpu_device;
 
   static constexpr std::uint32_t ATLAS_SIDE = 1024;
   static constexpr std::uint32_t ATLAS_PADDING = 1;
@@ -1164,13 +1166,13 @@ struct AppState
 
 void AppState::Instantiate(FT_Library library)
 {
-  device_ctx = CreateGPUDevice();
+  gpu_device = CreateGPUDevice();
   main_window = CreateWindow("Hello GPU", static_cast<int>(INITIAL_WINDOW_W),
                              static_cast<int>(INITIAL_WINDOW_H));
   SetWindowMinimumSize(main_window.get(), static_cast<int>(INITIAL_WINDOW_W),
                        static_cast<int>(INITIAL_WINDOW_H));
   main_window_for_gpu_device =
-      ClaimWindowForGPUDevice(device_ctx.get(), main_window.get());
+      ClaimWindowForGPUDevice(gpu_device.get(), main_window.get());
 
   harfbuzz_font = CreateHarfbuzzFont(library, "assets/DejaVuSans.ttf", 10 * 64,
                                      getWindowDisplayScale(main_window.get()));
@@ -1183,24 +1185,24 @@ void AppState::Instantiate(FT_Library library)
                                     .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER,
                                     .texture_w = ATLAS_SIDE,
                                     .texture_h = ATLAS_SIDE};
-  atlas_texture = CreateGPUTexture(device_ctx.get(), texture_info);
-  sampler = CreateCommonGPUSampler(device_ctx.get());
+  atlas_texture = CreateGPUTexture(gpu_device.get(), texture_info);
+  sampler = CreateCommonGPUSampler(gpu_device.get());
 
-  selection_pipeline = CreateSelectionGPUGraphicsPipeline(device_ctx.get());
+  selection_pipeline = CreateSelectionGPUGraphicsPipeline(gpu_device.get());
   difference_blend_pipeline =
-      CreateDifferenceBlendGPUPipeline(device_ctx.get());
+      CreateDifferenceBlendGPUPipeline(gpu_device.get());
   offscreen_glyph_pipeline = CreateGlyphGPUGraphicsPipeline(
-      device_ctx.get(), SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+      gpu_device.get(), SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
   SDL_GPUTextureFormat swapchain_texture_format =
-      SDL_GetGPUSwapchainTextureFormat(device_ctx.get(), main_window.get());
+      SDL_GetGPUSwapchainTextureFormat(gpu_device.get(), main_window.get());
   swapchain_glyph_pipeline = CreateGlyphGPUGraphicsPipeline(
-      device_ctx.get(), swapchain_texture_format);
+      gpu_device.get(), swapchain_texture_format);
   textured_rect_pipeline = CreateTexturedRectGPUGraphicsPipeline(
-      device_ctx.get(), swapchain_texture_format);
+      gpu_device.get(), swapchain_texture_format);
   solid_rect_pipeline = CreateSolidRectGPUGraphicsPipeline(
-      device_ctx.get(), swapchain_texture_format);
+      gpu_device.get(), swapchain_texture_format);
 
-  transfer_pool.Instantiate(device_ctx.get());
+  transfer_pool.Instantiate(gpu_device.get());
 }
 
 void AppState::RecordGPUCopies(SDL_GPUCommandBuffer *command_buffer)
@@ -1216,14 +1218,11 @@ void AppState::RecordGPUCopies(SDL_GPUCommandBuffer *command_buffer)
 void CopypassTaskVisitor::operator()(CopyGlyphVertices task) const
 {
   const GlyphShapeItem &si = *task.shape_item;
-  SDL_GPUTransferBufferLocation src{
-      .transfer_buffer = si.instance_transfer.get(), .offset = 0};
   std::uint32_t buffer_size = static_cast<std::uint32_t>(
-      hb_buffer_get_length(si.harfbuzz_buffer.get()) *
-      sizeof(RectInstanceData));
+      hb_buffer_get_length(si.harfbuzz_buffer.get()) * sizeof(RectInstance));
   SDL_GPUBufferRegion dst{
-      .buffer = si.instance_buffer.get(), .offset = 0, .size = buffer_size};
-  SDL_UploadToGPUBuffer(copypass, &src, &dst, false);
+      .buffer = si.rect_instances.get(), .offset = 0, .size = buffer_size};
+  SDL_UploadToGPUBuffer(copypass, &task.transfer_source, &dst, true);
 }
 
 void AppState::RecordGPURender(SDL_GPUCommandBuffer *command_buffer)
@@ -1352,7 +1351,7 @@ void GPURenderSequencer::DrawScene(SDL_GPUTexture *scene_texture,
   };
   for (const GlyphShapeItem *shape_item : app->shape_items)
   {
-    SDL_GPUBufferBinding instance_binding{shape_item->instance_buffer.get(), 0};
+    SDL_GPUBufferBinding instance_binding{shape_item->rect_instances.get(), 0};
     SDL_BindGPUVertexBuffers(render_pass.get(), 0, &instance_binding, 1);
 
     RectUniform rect_uni{};
@@ -1393,7 +1392,7 @@ void GPURenderSequencer::VerifyStorageTextures()
   offscreen_info.usage = SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ |
                          SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
   app->offscreen_texture =
-      CreateGPUTexture(app->device_ctx.get(), offscreen_info);
+      CreateGPUTexture(app->gpu_device.get(), offscreen_info);
   GPUTextureCreateInfo selection_info{};
   selection_info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
   selection_info.texture_w = app->offscreen_w;
@@ -1401,7 +1400,7 @@ void GPURenderSequencer::VerifyStorageTextures()
   selection_info.usage = SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ |
                          SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
   app->selection_texture =
-      CreateGPUTexture(app->device_ctx.get(), selection_info);
+      CreateGPUTexture(app->gpu_device.get(), selection_info);
   GPUTextureCreateInfo processed_info{};
   processed_info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
   processed_info.texture_w = app->offscreen_w;
@@ -1409,7 +1408,7 @@ void GPURenderSequencer::VerifyStorageTextures()
   processed_info.usage =
       SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE;
   app->processed_texture =
-      CreateGPUTexture(app->device_ctx.get(), processed_info);
+      CreateGPUTexture(app->gpu_device.get(), processed_info);
 }
 
 void GPURenderSequencer::DrawSelectedAreas()
@@ -1495,7 +1494,7 @@ SDL_AppResult AppState::Iterate() noexcept
       selection_areas_flag = false;
     }
     EngagedGPUCommandBuffer command_buffer =
-        AcquireGPUCommandBuffer(device_ctx.get());
+        AcquireGPUCommandBuffer(gpu_device.get());
     RecordGPUCopies(command_buffer.get());
     RecordGPURender(command_buffer.get());
     return SDL_APP_CONTINUE;
@@ -1547,7 +1546,7 @@ void SelectionEventHandler::CopyDragState()
   app->selection_areas_flag = true;
 }
 
-bool isPointInside(const std::array<double, 2> &point,
+bool IsPointInside(const std::array<double, 2> &point,
                    const std::array<double, 4> &rectangle)
 {
   const auto &[pointX, pointY] = point;
@@ -1562,7 +1561,7 @@ void SelectionEventHandler::HandleMouseButtonLDown(
   for (std::optional<std::array<double, 4>> &selection : app->selection_slots)
     selection.reset();
   for (const auto &[idx, shapeItem] : app->shape_items | std::views::enumerate)
-    if (isPointInside({event.x, event.y}, shapeItem->GetBoundingBox()))
+    if (IsPointInside({event.x, event.y}, shapeItem->GetBoundingBox()))
     {
       drag_state.emplace();
       drag_state->shape_item_idx = static_cast<std::uint32_t>(idx);
@@ -1825,7 +1824,7 @@ void AppState::PackAtlas()
       }
   GlyphAtlasCopier atlasCopier{};
   atlasCopier.mapped_atlas =
-      MapGPUTransferBuffer(device_ctx.get(), atlas_transfer.get(), true);
+      MapGPUTransferBuffer(gpu_device.get(), atlas_transfer.get(), true);
   std::memset(atlasCopier.mapped_atlas.get(), 0, ATLAS_SIDE * ATLAS_SIDE);
   for (const auto &[cacheLabel, cacheItem] : atlas_cache)
     atlasCopier.CopyBitmap(cacheItem);
@@ -1851,52 +1850,56 @@ void GlyphAtlasCopier::CopyBitmapRow(std::uint32_t row)
   std::memcpy(transferBegin + atlasFullOffset, source, bitmap->width);
 }
 
-void GlyphShapeItem::VerifyInstanceCapacity()
+void GlyphShapeItem::CreateRectInstancesBuffer()
 {
-  std::uint32_t bufferSize = static_cast<std::uint32_t>(
-      hb_buffer_get_length(harfbuzz_buffer.get()) * sizeof(RectInstanceData));
-  if (instance_capacity >= bufferSize)
+  std::uint32_t desired_size = static_cast<std::uint32_t>(
+      hb_buffer_get_length(harfbuzz_buffer.get()) * sizeof(RectInstance));
+  if (rect_instances_size == desired_size)
     return;
-  instance_capacity =
-      std::max(1u << std::bit_width(bufferSize), instance_capacity * 2u);
-  SDL_GPUBufferCreateInfo bufferInfo{.usage = SDL_GPU_BUFFERUSAGE_VERTEX,
-                                     .size = instance_capacity};
-  instance_buffer = CreateGPUBuffer(app->device_ctx.get(), &bufferInfo);
+  rect_instances_size = desired_size;
+  SDL_GPUBufferCreateInfo buffer_info{.usage = SDL_GPU_BUFFERUSAGE_VERTEX,
+                                      .size = rect_instances_size};
+  rect_instances = CreateGPUBuffer(app->gpu_device.get(), &buffer_info);
 }
 
-void GlyphShapeItem::TransferInstanceData()
+void GlyphShapeItem::TransferRectInstances()
 {
-  unsigned int bufferIdx{};
-  UniqueGPUMappedBuffer mappedBuffer = MapGPUTransferBuffer(
-      app->device_ctx.get(), instance_transfer.get(), true);
-  RectInstanceData *const bufferBegin =
-      static_cast<RectInstanceData *>(mappedBuffer.get());
+  std::uint32_t buffer_size = static_cast<std::uint32_t>(
+      hb_buffer_get_length(harfbuzz_buffer.get()) * sizeof(RectInstance));
+  RectInstance *const buffer_begin = static_cast<RectInstance *>(
+      app->transfer_pool.Allocate(app->gpu_device.get(), buffer_size));
+  unsigned int buffer_idx{};
   for (const GlyphGeometry &geometry : glyph_geometries)
   {
     if (not geometry.atlas_label)
       continue;
-    RectInstanceData vertexInstance{};
-    vertexInstance.rect_position[0] =
+    RectInstance rect_instance{};
+    rect_instance.rect_position[0] =
         static_cast<float>(std::get<0>(geometry.bbox));
-    vertexInstance.rect_position[1] =
+    rect_instance.rect_position[1] =
         -1.0f * static_cast<float>(std::get<3>(geometry.bbox));
-    vertexInstance.rect_size[0] = static_cast<float>(geometry.w);
-    vertexInstance.rect_size[1] = static_cast<float>(geometry.h);
-    vertexInstance.uv_rect[0] = static_cast<float>(std::get<0>(geometry.uv));
-    vertexInstance.uv_rect[1] = static_cast<float>(std::get<1>(geometry.uv));
-    vertexInstance.uv_rect[2] = static_cast<float>(std::get<2>(geometry.uv));
-    vertexInstance.uv_rect[3] = static_cast<float>(std::get<3>(geometry.uv));
-    std::memcpy(bufferBegin + bufferIdx, &vertexInstance,
-                sizeof(RectInstanceData));
-    ++bufferIdx;
+    rect_instance.rect_size[0] = static_cast<float>(geometry.w);
+    rect_instance.rect_size[1] = static_cast<float>(geometry.h);
+    rect_instance.uv_rect[0] = static_cast<float>(std::get<0>(geometry.uv));
+    rect_instance.uv_rect[1] = static_cast<float>(std::get<1>(geometry.uv));
+    rect_instance.uv_rect[2] = static_cast<float>(std::get<2>(geometry.uv));
+    rect_instance.uv_rect[3] = static_cast<float>(std::get<3>(geometry.uv));
+    std::memcpy(buffer_begin + buffer_idx, &rect_instance,
+                sizeof(RectInstance));
+    ++buffer_idx;
   }
 }
 
 void GlyphShapeItem::QueueVertexCopypass()
 {
-  VerifyInstanceCapacity();
-  TransferInstanceData();
-  app->copypass_tasks.push_back(CopyGlyphVertices{this});
+  CreateRectInstancesBuffer();
+  TransferRectInstances();
+  CopyGlyphVertices copypass_task{this};
+  copypass_task.transfer_source.transfer_buffer =
+      app->transfer_pool.GetBufferByIndex(app->transfer_pool.current_block_idx);
+  copypass_task.transfer_source.offset =
+      static_cast<std::uint32_t>(app->transfer_pool.current_block_offset);
+  app->copypass_tasks.push_back(copypass_task);
 }
 
 constexpr double MAX_SAFE_INTEGER = std::ldexp(1.0, 53) - 1;
@@ -2172,7 +2175,7 @@ void CopypassTaskVisitor::operator()(CopySelectionAreas task) const
       .transfer_buffer = app->selection_transfer.get(), .offset = 0};
   SDL_GPUBufferRegion destination{};
   destination.buffer = app->selection_instances.get();
-  destination.size = task.num_selections * sizeof(RectInstanceData);
+  destination.size = task.num_selections * sizeof(RectInstance);
   SDL_UploadToGPUBuffer(copypass, &source, &destination, false);
 }
 
@@ -2187,34 +2190,34 @@ void AppState::ReflowSelections()
 
 void AppState::VerifySelectionBuffersCapacity(std::uint32_t num_selections)
 {
-  std::uint32_t instances_size = num_selections * sizeof(RectInstanceData);
+  std::uint32_t instances_size = num_selections * sizeof(RectInstance);
   if (instances_size <= selection_instances_capacity)
     return;
   selection_instances_capacity = std::max(1u << std::bit_width(instances_size),
                                           selection_instances_capacity * 2u);
   SDL_GPUBufferCreateInfo instances_info{.usage = SDL_GPU_BUFFERUSAGE_VERTEX,
                                          .size = selection_instances_capacity};
-  selection_instances = CreateGPUBuffer(device_ctx.get(), &instances_info);
+  selection_instances = CreateGPUBuffer(gpu_device.get(), &instances_info);
 }
 
 void AppState::WriteSelectionAreasForTransfer()
 {
   UniqueGPUMappedBuffer selectionMapped =
-      MapGPUTransferBuffer(device_ctx.get(), selection_transfer.get(), true);
+      MapGPUTransferBuffer(gpu_device.get(), selection_transfer.get(), true);
   auto selectionAreas =
       selection_slots | std::views::join | std::views::enumerate;
   for (const auto &[idx, selectionArea] : selectionAreas)
   {
     auto [rectX, rectY, rectW, rectH] = selectionArea;
-    RectInstanceData rectInstance{};
-    rectInstance.rect_position[0] = static_cast<float>(rectX);
-    rectInstance.rect_position[1] = -1.0f * static_cast<float>(rectY + rectH);
-    rectInstance.rect_size[0] = static_cast<float>(rectW);
-    rectInstance.rect_size[1] = static_cast<float>(rectH);
-    rectInstance.uv_rect[2] = 1.0f;
-    rectInstance.uv_rect[3] = 1.0f;
-    std::memcpy(static_cast<RectInstanceData *>(selectionMapped.get()) + idx,
-                &rectInstance, sizeof(RectInstanceData));
+    RectInstance rect_instance{};
+    rect_instance.rect_position[0] = static_cast<float>(rectX);
+    rect_instance.rect_position[1] = -1.0f * static_cast<float>(rectY + rectH);
+    rect_instance.rect_size[0] = static_cast<float>(rectW);
+    rect_instance.rect_size[1] = static_cast<float>(rectH);
+    rect_instance.uv_rect[2] = 1.0f;
+    rect_instance.uv_rect[3] = 1.0f;
+    std::memcpy(static_cast<RectInstance *>(selectionMapped.get()) + idx,
+                &rect_instance, sizeof(RectInstance));
   }
 }
 
