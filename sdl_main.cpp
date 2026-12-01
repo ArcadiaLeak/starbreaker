@@ -1014,30 +1014,93 @@ struct SelectionEventHandler
 
 struct GPUTransferBufferPool
 {
+  static constexpr std::uint32_t TRANSFER_CAPACITY = 8 * 1024 * 1024;
+  static constexpr std::int64_t PERSISTENT_POOL_LIMIT = 3;
+
+  std::array<UniqueGPUTransferBuffer, PERSISTENT_POOL_LIMIT> persistent_pool;
   std::vector<UniqueGPUTransferBuffer> dynamic_pool;
 
-  static constexpr std::uint32_t FRAMES_IN_FLIGHT_CAP = 3;
-  static constexpr std::uint32_t TRANSFER_BLOCK_CAPACITY = 8 * 1024 * 1024;
-
-  std::array<UniqueGPUTransferBuffer, FRAMES_IN_FLIGHT_CAP> persistent_pool;
-
-  std::size_t allocated_size;
+  std::size_t current_block_offset = 0;
+  std::int64_t current_block_idx = PERSISTENT_POOL_LIMIT * -1;
   UniqueGPUMappedBuffer current_block;
-  std::int64_t current_idx = -1 * FRAMES_IN_FLIGHT_CAP;
 
   void Instantiate(SDL_GPUDevice *device);
   void Clear();
+  SDL_GPUTransferBuffer *GetCurrentBuffer();
 
-  void *Allocate(std::size_t transfer_size);
+  void *Allocate(SDL_GPUDevice *device, std::uint32_t desired_size);
 };
 
 void GPUTransferBufferPool::Instantiate(SDL_GPUDevice *device)
 {
   for (UniqueGPUTransferBuffer &transfer_block : persistent_pool)
-    transfer_block = CreateGPUTransferBuffer(device, TRANSFER_BLOCK_CAPACITY);
-  const auto &persistent_block = persistent_pool[static_cast<std::uint32_t>(
-      current_idx + FRAMES_IN_FLIGHT_CAP)];
-  current_block = MapGPUTransferBuffer(device, persistent_block.get(), true);
+    transfer_block = CreateGPUTransferBuffer(device, TRANSFER_CAPACITY);
+  current_block = MapGPUTransferBuffer(device, GetCurrentBuffer(), true);
+}
+
+SDL_GPUTransferBuffer *GPUTransferBufferPool::GetCurrentBuffer()
+{
+  if (current_block_idx >= 0)
+  {
+    std::uint32_t dynamic_idx = static_cast<std::uint32_t>(current_block_idx);
+    return dynamic_pool[dynamic_idx].get();
+  }
+  std::uint32_t persistent_idx =
+      static_cast<std::uint32_t>(current_block_idx + PERSISTENT_POOL_LIMIT);
+  return persistent_pool[persistent_idx].get();
+}
+
+void GPUTransferBufferPool::Clear()
+{
+  current_block_offset = 0;
+  current_block_idx = PERSISTENT_POOL_LIMIT * -1;
+  current_block = nullptr;
+  dynamic_pool.clear();
+}
+
+void *GPUTransferBufferPool::Allocate(SDL_GPUDevice *device,
+                                      std::uint32_t desired_size)
+{
+  if (desired_size > TRANSFER_CAPACITY)
+  {
+    dynamic_pool.push_back(CreateGPUTransferBuffer(device, desired_size));
+    current_block_idx = static_cast<std::int64_t>(dynamic_pool.size() - 1);
+    current_block_offset = desired_size;
+    current_block =
+        MapGPUTransferBuffer(device, dynamic_pool.back().get(), true);
+    return current_block.get();
+  }
+
+  if (not current_block)
+    throw std::runtime_error{"GPUTransferBufferPool::Allocate failed!"};
+
+  static constexpr std::size_t ALIGNMENT = 16;
+  std::size_t aligned_offset =
+      (current_block_offset + ALIGNMENT - 1) & ~(ALIGNMENT - 1);
+
+  if (aligned_offset + desired_size <= TRANSFER_CAPACITY)
+  {
+    current_block_offset = aligned_offset + desired_size;
+    std::byte *aliased_block = static_cast<std::byte *>(current_block.get());
+    return aliased_block + aligned_offset;
+  }
+
+  if (current_block_idx < -1)
+  {
+    const auto &persistent_block = persistent_pool[static_cast<std::uint32_t>(
+        ++current_block_idx + PERSISTENT_POOL_LIMIT)];
+    current_block = MapGPUTransferBuffer(device, persistent_block.get(), true);
+    current_block_offset = desired_size;
+    return current_block.get();
+  }
+
+  current_block_idx = static_cast<std::int64_t>(dynamic_pool.size());
+  dynamic_pool.push_back(CreateGPUTransferBuffer(device, TRANSFER_CAPACITY));
+  const auto &dynamic_block =
+      dynamic_pool[static_cast<std::uint32_t>(current_block_idx)];
+  current_block = MapGPUTransferBuffer(device, dynamic_block.get(), true);
+  current_block_offset = desired_size;
+  return current_block.get();
 }
 
 struct AppState
