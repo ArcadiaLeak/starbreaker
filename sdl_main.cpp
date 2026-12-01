@@ -271,7 +271,7 @@ const std::array difference_blend_shader = std::to_array<std::uint8_t>({
 #embed "difference_blend.spv"
 });
 
-UniqueGPUShader createGPUShader(SDL_GPUDevice *device,
+UniqueGPUShader CreateGPUShader(SDL_GPUDevice *device,
                                 SDL_GPUShaderCreateInfo createInfo)
 {
   SDL_GPUShader *shader = SDL_CreateGPUShader(device, &createInfo);
@@ -395,7 +395,7 @@ UniqueGPUTransferBuffer CreateGPUTransferBuffer(SDL_GPUDevice *device,
 }
 
 UniqueGPUMappedBuffer
-mapGPUTransferBuffer(SDL_GPUDevice *device,
+MapGPUTransferBuffer(SDL_GPUDevice *device,
                      SDL_GPUTransferBuffer *transferBuffer, bool cycle)
 {
   void *mappedBuffer = SDL_MapGPUTransferBuffer(device, transferBuffer, cycle);
@@ -419,7 +419,7 @@ void GPUBufferDeleter::operator()(SDL_GPUBuffer *buffer) const
   SDL_ReleaseGPUBuffer(device_ctx, buffer);
 }
 
-UniqueGPUBuffer createGPUBuffer(SDL_GPUDevice *device,
+UniqueGPUBuffer CreateGPUBuffer(SDL_GPUDevice *device,
                                 const SDL_GPUBufferCreateInfo *createInfo)
 {
   SDL_GPUBuffer *buffer = SDL_CreateGPUBuffer(device, createInfo);
@@ -505,7 +505,7 @@ CreateGlyphGPUGraphicsPipeline(SDL_GPUDevice *device,
   vertex_shader_info.format = SDL_GPU_SHADERFORMAT_SPIRV;
   vertex_shader_info.stage = SDL_GPU_SHADERSTAGE_VERTEX;
   vertex_shader_info.num_uniform_buffers = 1;
-  UniqueGPUShader vertex_shader = createGPUShader(device, vertex_shader_info);
+  UniqueGPUShader vertex_shader = CreateGPUShader(device, vertex_shader_info);
 
   SDL_GPUShaderCreateInfo fragment_shader_info{};
   fragment_shader_info.code = tint_shader.data();
@@ -515,7 +515,7 @@ CreateGlyphGPUGraphicsPipeline(SDL_GPUDevice *device,
   fragment_shader_info.num_samplers = 1;
   fragment_shader_info.num_uniform_buffers = 1;
   UniqueGPUShader fragment_shader =
-      createGPUShader(device, fragment_shader_info);
+      CreateGPUShader(device, fragment_shader_info);
 
   SDL_GPUColorTargetDescription color_target{};
   color_target.format = target_format;
@@ -555,7 +555,7 @@ CreateSelectionGPUGraphicsPipeline(SDL_GPUDevice *device)
   vertex_shader_info.format = SDL_GPU_SHADERFORMAT_SPIRV;
   vertex_shader_info.stage = SDL_GPU_SHADERSTAGE_VERTEX;
   vertex_shader_info.num_uniform_buffers = 1;
-  UniqueGPUShader vertex_shader = createGPUShader(device, vertex_shader_info);
+  UniqueGPUShader vertex_shader = CreateGPUShader(device, vertex_shader_info);
 
   SDL_GPUShaderCreateInfo fragment_shader_info{};
   fragment_shader_info.code = selection_box_shader.data();
@@ -564,7 +564,7 @@ CreateSelectionGPUGraphicsPipeline(SDL_GPUDevice *device)
   fragment_shader_info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
   fragment_shader_info.num_uniform_buffers = 1;
   UniqueGPUShader fragment_shader =
-      createGPUShader(device, fragment_shader_info);
+      CreateGPUShader(device, fragment_shader_info);
 
   SDL_GPUColorTargetDescription color_target{};
   color_target.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -605,7 +605,7 @@ CreateSolidRectGPUGraphicsPipeline(SDL_GPUDevice *device,
   vertex_shader_info.format = SDL_GPU_SHADERFORMAT_SPIRV;
   vertex_shader_info.stage = SDL_GPU_SHADERSTAGE_VERTEX;
   vertex_shader_info.num_uniform_buffers = 1;
-  UniqueGPUShader vertex_shader = createGPUShader(device, vertex_shader_info);
+  UniqueGPUShader vertex_shader = CreateGPUShader(device, vertex_shader_info);
 
   SDL_GPUShaderCreateInfo fragment_shader_info{};
   fragment_shader_info.code = solid_shader.data();
@@ -614,7 +614,7 @@ CreateSolidRectGPUGraphicsPipeline(SDL_GPUDevice *device,
   fragment_shader_info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
   fragment_shader_info.num_uniform_buffers = 1;
   UniqueGPUShader fragment_shader =
-      createGPUShader(device, fragment_shader_info);
+      CreateGPUShader(device, fragment_shader_info);
 
   SDL_GPUColorTargetDescription color_target{};
   color_target.format = target_format;
@@ -652,7 +652,7 @@ CreateTexturedRectGPUGraphicsPipeline(SDL_GPUDevice *device,
   vertex_shader_info.format = SDL_GPU_SHADERFORMAT_SPIRV;
   vertex_shader_info.stage = SDL_GPU_SHADERSTAGE_VERTEX;
   vertex_shader_info.num_uniform_buffers = 1;
-  UniqueGPUShader vertex_shader = createGPUShader(device, vertex_shader_info);
+  UniqueGPUShader vertex_shader = CreateGPUShader(device, vertex_shader_info);
 
   SDL_GPUShaderCreateInfo fragment_shader_info{};
   fragment_shader_info.code = blit_shader.data();
@@ -661,7 +661,7 @@ CreateTexturedRectGPUGraphicsPipeline(SDL_GPUDevice *device,
   fragment_shader_info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
   fragment_shader_info.num_samplers = 1;
   UniqueGPUShader fragment_shader =
-      createGPUShader(device, fragment_shader_info);
+      CreateGPUShader(device, fragment_shader_info);
 
   SDL_GPUColorTargetDescription color_target{};
   color_target.format = target_format;
@@ -703,7 +703,7 @@ void GPUComputePipelineDeleter::operator()(
 }
 
 UniqueGPUComputePipeline
-createGPUComputePipeline(SDL_GPUDevice *device,
+CreateGPUComputePipeline(SDL_GPUDevice *device,
                          SDL_GPUComputePipelineCreateInfo *pipelineInfo)
 {
   SDL_GPUComputePipeline *pipeline =
@@ -728,7 +728,7 @@ UniqueGPUComputePipeline CreateDifferenceBlendGPUPipeline(SDL_GPUDevice *device)
   pipeline_info.threadcount_x = 8;
   pipeline_info.threadcount_y = 8;
   pipeline_info.threadcount_z = 1;
-  return createGPUComputePipeline(device, &pipeline_info);
+  return CreateGPUComputePipeline(device, &pipeline_info);
 }
 
 struct GPUCommandBufferSubmitter
@@ -757,7 +757,7 @@ void GPUCommandBufferCanceller::operator()(
     SDL_Log("SDL_CancelGPUCommandBuffer failed: %s", SDL_GetError());
 }
 
-EngagedGPUCommandBuffer acquireGPUCommandBuffer(SDL_GPUDevice *device)
+EngagedGPUCommandBuffer AcquireGPUCommandBuffer(SDL_GPUDevice *device)
 {
   SDL_GPUCommandBuffer *command_buf = SDL_AcquireGPUCommandBuffer(device);
   if (not command_buf)
@@ -937,7 +937,6 @@ struct GlyphShapeItem
   std::vector<GlyphClusterSection> MakeClusterSections();
 
   UniqueGPUBuffer instance_buffer;
-  UniqueGPUTransferBuffer instance_transfer;
   std::uint32_t instance_capacity = 0;
 
   void VerifyInstanceCapacity();
@@ -945,9 +944,9 @@ struct GlyphShapeItem
   void QueueVertexCopypass();
   bool VerifyAtlasCache();
 
-  bool TextReshape();
-  void TextReflow();
-  std::array<double, 4> TextMeasure(std::pair<std::uint32_t, double>,
+  bool ReshapeText();
+  void ReflowText();
+  std::array<double, 4> MeasureText(std::pair<std::uint32_t, double>,
                                     std::pair<std::uint32_t, double>,
                                     bool) const;
   std::uint32_t FindCodepointOffset(double screenX) const;
@@ -1013,17 +1012,34 @@ struct SelectionEventHandler
   void HandleMouseMotion(const SDL_MouseMotionEvent &event);
 };
 
+struct GPUTransferBufferPool
+{
+  std::vector<UniqueGPUTransferBuffer> dynamic_pool;
+
+  static constexpr std::size_t FRAMES_IN_FLIGHT_CAP = 3;
+  std::array<UniqueGPUTransferBuffer, FRAMES_IN_FLIGHT_CAP> persistent_pool;
+
+  std::size_t allocated_size;
+  UniqueGPUMappedBuffer current_block;
+  std::int64_t current_idx;
+
+  void Instantiate();
+  void Clear();
+
+  void *Allocate(std::size_t transfer_size);
+};
+
 struct AppState
 {
   UniqueHarfbuzzFont harfbuzz_font;
+  GPUTransferBufferPool transfer_pool;
 
-  UniqueGPUDevice device_ctx;
   UniqueWindow main_window;
   UniqueWindowForGPUDevice main_window_for_gpu_device;
+  UniqueGPUDevice device_ctx;
 
   static constexpr std::uint32_t ATLAS_SIDE = 1024;
   static constexpr std::uint32_t ATLAS_PADDING = 1;
-  UniqueGPUTransferBuffer atlas_transfer;
   UniqueGPUTexture atlas_texture;
   GlyphAtlasCache atlas_cache;
 
@@ -1055,7 +1071,6 @@ struct AppState
   UniqueGPUComputePipeline difference_blend_pipeline;
 
   UniqueGPUBuffer selection_instances;
-  UniqueGPUTransferBuffer selection_transfer;
   std::uint32_t selection_instances_capacity = 0;
 
   void VerifySelectionBuffersCapacity(std::uint32_t num_selections);
@@ -1092,8 +1107,6 @@ void AppState::Instantiate(FT_Library library)
                                     .texture_w = ATLAS_SIDE,
                                     .texture_h = ATLAS_SIDE};
   atlas_texture = CreateGPUTexture(device_ctx.get(), texture_info);
-  atlas_transfer =
-      CreateGPUTransferBuffer(device_ctx.get(), ATLAS_SIDE * ATLAS_SIDE);
   sampler = CreateCommonGPUSampler(device_ctx.get());
 
   selection_pipeline = CreateSelectionGPUGraphicsPipeline(device_ctx.get());
@@ -1406,7 +1419,7 @@ SDL_AppResult AppState::Iterate() noexcept
       selection_areas_flag = false;
     }
     EngagedGPUCommandBuffer command_buffer =
-        acquireGPUCommandBuffer(device_ctx.get());
+        AcquireGPUCommandBuffer(device_ctx.get());
     RecordGPUCopies(command_buffer.get());
     RecordGPURender(command_buffer.get());
     return SDL_APP_CONTINUE;
@@ -1553,7 +1566,7 @@ void SelectionEventHandler::HandleMouseButtonLUp(
       shapeItem->FindClusterOffset(codepointFinal);
 
   auto [measureL, measureR, measureT, measureB] =
-      shapeItem->TextMeasure(clusterStart, clusterFinal, true);
+      shapeItem->MeasureText(clusterStart, clusterFinal, true);
   double measureW = measureR - measureL;
   double measureH = measureB - measureT;
 
@@ -1736,7 +1749,7 @@ void AppState::PackAtlas()
       }
   GlyphAtlasCopier atlasCopier{};
   atlasCopier.mapped_atlas =
-      mapGPUTransferBuffer(device_ctx.get(), atlas_transfer.get(), true);
+      MapGPUTransferBuffer(device_ctx.get(), atlas_transfer.get(), true);
   std::memset(atlasCopier.mapped_atlas.get(), 0, ATLAS_SIDE * ATLAS_SIDE);
   for (const auto &[cacheLabel, cacheItem] : atlas_cache)
     atlasCopier.CopyBitmap(cacheItem);
@@ -1772,15 +1785,13 @@ void GlyphShapeItem::VerifyInstanceCapacity()
       std::max(1u << std::bit_width(bufferSize), instance_capacity * 2u);
   SDL_GPUBufferCreateInfo bufferInfo{.usage = SDL_GPU_BUFFERUSAGE_VERTEX,
                                      .size = instance_capacity};
-  instance_buffer = createGPUBuffer(app->device_ctx.get(), &bufferInfo);
-  instance_transfer =
-      CreateGPUTransferBuffer(app->device_ctx.get(), instance_capacity);
+  instance_buffer = CreateGPUBuffer(app->device_ctx.get(), &bufferInfo);
 }
 
 void GlyphShapeItem::TransferInstanceData()
 {
   unsigned int bufferIdx{};
-  UniqueGPUMappedBuffer mappedBuffer = mapGPUTransferBuffer(
+  UniqueGPUMappedBuffer mappedBuffer = MapGPUTransferBuffer(
       app->device_ctx.get(), instance_transfer.get(), true);
   RectInstanceData *const bufferBegin =
       static_cast<RectInstanceData *>(mappedBuffer.get());
@@ -1816,7 +1827,7 @@ constexpr double MAX_SAFE_INTEGER = std::ldexp(1.0, 53) - 1;
 constexpr double MIN_SAFE_INTEGER = -1.0 * MAX_SAFE_INTEGER;
 
 std::array<double, 4>
-GlyphShapeItem::TextMeasure(std::pair<std::uint32_t, double> start,
+GlyphShapeItem::MeasureText(std::pair<std::uint32_t, double> start,
                             std::pair<std::uint32_t, double> final,
                             bool finalBound) const
 {
@@ -2054,7 +2065,7 @@ const FT_Glyph_Metrics &AppState::GetFtMetricsForCodepoint(FT_ULong codepoint)
   return face->glyph->metrics;
 }
 
-bool GlyphShapeItem::TextReshape()
+bool GlyphShapeItem::ReshapeText()
 {
   if (not harfbuzz_buffer)
     harfbuzz_buffer = UniqueHarfbuzzBuffer{hb_buffer_create()};
@@ -2070,12 +2081,12 @@ bool GlyphShapeItem::TextReshape()
   return VerifyAtlasCache();
 }
 
-void GlyphShapeItem::TextReflow()
+void GlyphShapeItem::ReflowText()
 {
   glyph_geometries.clear();
   PopulateGlyphGeometries();
   cluster_sections = MakeClusterSections();
-  std::tie(x_min, x_max, y_min, y_max) = TextMeasure({}, {}, false);
+  std::tie(x_min, x_max, y_min, y_max) = MeasureText({}, {}, false);
   QueueVertexCopypass();
 }
 
@@ -2107,15 +2118,13 @@ void AppState::VerifySelectionBuffersCapacity(std::uint32_t num_selections)
                                           selection_instances_capacity * 2u);
   SDL_GPUBufferCreateInfo instances_info{.usage = SDL_GPU_BUFFERUSAGE_VERTEX,
                                          .size = selection_instances_capacity};
-  selection_instances = createGPUBuffer(device_ctx.get(), &instances_info);
-  selection_transfer =
-      CreateGPUTransferBuffer(device_ctx.get(), selection_instances_capacity);
+  selection_instances = CreateGPUBuffer(device_ctx.get(), &instances_info);
 }
 
 void AppState::WriteSelectionAreasForTransfer()
 {
   UniqueGPUMappedBuffer selectionMapped =
-      mapGPUTransferBuffer(device_ctx.get(), selection_transfer.get(), true);
+      MapGPUTransferBuffer(device_ctx.get(), selection_transfer.get(), true);
   auto selectionAreas =
       selection_slots | std::views::join | std::views::enumerate;
   for (const auto &[idx, selectionArea] : selectionAreas)
@@ -2152,14 +2161,14 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
     app->Instantiate(globalFTLibrary);
     bool atlasInserted{};
     for (GlyphShapeItem *shapeItem : app->shape_items)
-      atlasInserted |= shapeItem->TextReshape();
+      atlasInserted |= shapeItem->ReshapeText();
     if (atlasInserted)
     {
       app->PackAtlas();
       app->copypass_tasks.push_back(CopyGlyphAtlas{});
     }
     for (GlyphShapeItem *shapeItem : app->shape_items)
-      shapeItem->TextReflow();
+      shapeItem->ReflowText();
     auto [windowW, windowH] = GetWindowSizeInPixels(app->main_window.get());
     app->caption_one.translate_x = 0.5 * static_cast<double>(windowW) -
                                    app->caption_one.GetMeasuredW() * 0.5;
