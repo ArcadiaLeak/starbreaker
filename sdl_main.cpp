@@ -1016,18 +1016,29 @@ struct GPUTransferBufferPool
 {
   std::vector<UniqueGPUTransferBuffer> dynamic_pool;
 
-  static constexpr std::size_t FRAMES_IN_FLIGHT_CAP = 3;
+  static constexpr std::uint32_t FRAMES_IN_FLIGHT_CAP = 3;
+  static constexpr std::uint32_t TRANSFER_BLOCK_CAPACITY = 8 * 1024 * 1024;
+
   std::array<UniqueGPUTransferBuffer, FRAMES_IN_FLIGHT_CAP> persistent_pool;
 
   std::size_t allocated_size;
   UniqueGPUMappedBuffer current_block;
-  std::int64_t current_idx;
+  std::int64_t current_idx = -1 * FRAMES_IN_FLIGHT_CAP;
 
-  void Instantiate();
+  void Instantiate(SDL_GPUDevice *device);
   void Clear();
 
   void *Allocate(std::size_t transfer_size);
 };
+
+void GPUTransferBufferPool::Instantiate(SDL_GPUDevice *device)
+{
+  for (UniqueGPUTransferBuffer &transfer_block : persistent_pool)
+    transfer_block = CreateGPUTransferBuffer(device, TRANSFER_BLOCK_CAPACITY);
+  const auto &persistent_block = persistent_pool[static_cast<std::uint32_t>(
+      current_idx + FRAMES_IN_FLIGHT_CAP)];
+  current_block = MapGPUTransferBuffer(device, persistent_block.get(), true);
+}
 
 struct AppState
 {
@@ -1097,10 +1108,13 @@ void AppState::Instantiate(FT_Library library)
                        static_cast<int>(INITIAL_WINDOW_H));
   main_window_for_gpu_device =
       ClaimWindowForGPUDevice(device_ctx.get(), main_window.get());
+
   harfbuzz_font = CreateHarfbuzzFont(library, "assets/DejaVuSans.ttf", 10 * 64,
                                      getWindowDisplayScale(main_window.get()));
   hb_ft_font_set_load_flags(harfbuzz_font.get(),
                             FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT);
+  const FT_Glyph_Metrics &haitch_metrics = GetFtMetricsForCodepoint(72);
+  haitch_height = static_cast<double>(haitch_metrics.height) / 64.0;
 
   GPUTextureCreateInfo texture_info{.format = SDL_GPU_TEXTUREFORMAT_R8_UNORM,
                                     .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER,
@@ -1123,8 +1137,7 @@ void AppState::Instantiate(FT_Library library)
   solid_rect_pipeline = CreateSolidRectGPUGraphicsPipeline(
       device_ctx.get(), swapchain_texture_format);
 
-  const FT_Glyph_Metrics &haitch_metrics = GetFtMetricsForCodepoint(72);
-  haitch_height = static_cast<double>(haitch_metrics.height) / 64.0;
+  transfer_pool.Instantiate(device_ctx.get());
 }
 
 void AppState::RecordGPUCopies(SDL_GPUCommandBuffer *command_buffer)
