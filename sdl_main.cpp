@@ -898,7 +898,7 @@ struct GlyphClusterSection
 
 struct GlyphAtlasCopier
 {
-  UniqueGPUMappedBuffer mapped_atlas;
+  unsigned char *transfer_begin;
   const std::array<std::uint32_t, 3> *atlas_position;
   const FT_Bitmap *bitmap;
   void CopyBitmap(const GlyphAtlasItem &cacheItem);
@@ -955,6 +955,7 @@ struct GlyphShapeItem
 
 struct CopyGlyphAtlas
 {
+  SDL_GPUTransferBufferLocation transfer_source;
 };
 struct CopyGlyphVertices
 {
@@ -964,6 +965,7 @@ struct CopyGlyphVertices
 struct CopySelectionAreas
 {
   std::uint32_t num_selections;
+  SDL_GPUTransferBufferLocation transfer_source;
 };
 using CopypassTask =
     std::variant<CopyGlyphAtlas, CopyGlyphVertices, CopySelectionAreas>;
@@ -1026,17 +1028,17 @@ struct GPUTransferBufferPool
 
   void Instantiate(SDL_GPUDevice *device);
   void Clear();
-  SDL_GPUTransferBuffer *GetBufferByIndex(std::int64_t block_idx);
 
   void *Allocate(SDL_GPUDevice *device, std::uint32_t desired_size);
+
+  SDL_GPUTransferBuffer *GetBufferByIndex(std::int64_t block_idx);
+  SDL_GPUTransferBufferLocation GetTransferBufferLocation();
 };
 
 void GPUTransferBufferPool::Instantiate(SDL_GPUDevice *device)
 {
   for (UniqueGPUTransferBuffer &transfer_block : persistent_pool)
     transfer_block = CreateGPUTransferBuffer(device, TRANSFER_CAPACITY);
-  current_block =
-      MapGPUTransferBuffer(device, GetBufferByIndex(current_block_idx), true);
 }
 
 SDL_GPUTransferBuffer *
@@ -1050,6 +1052,14 @@ GPUTransferBufferPool::GetBufferByIndex(std::int64_t block_idx)
   std::uint32_t persistent_idx =
       static_cast<std::uint32_t>(block_idx + PERSISTENT_POOL_LIMIT);
   return persistent_pool[persistent_idx].get();
+}
+
+SDL_GPUTransferBufferLocation GPUTransferBufferPool::GetTransferBufferLocation()
+{
+  SDL_GPUTransferBufferLocation transfer_location{};
+  transfer_location.transfer_buffer = GetBufferByIndex(current_block_idx);
+  transfer_location.offset = static_cast<std::uint32_t>(current_block_offset);
+  return transfer_location;
 }
 
 void GPUTransferBufferPool::Clear()
@@ -1074,7 +1084,10 @@ void *GPUTransferBufferPool::Allocate(SDL_GPUDevice *device,
   }
 
   if (not current_block)
-    throw std::runtime_error{"GPUTransferBufferPool::Allocate failed!"};
+  {
+    SDL_GPUTransferBuffer *transfer_block = GetBufferByIndex(current_block_idx);
+    current_block = MapGPUTransferBuffer(device, transfer_block, true);
+  }
 
   static constexpr std::size_t ALIGNMENT = 16;
   std::size_t aligned_offset =
@@ -1108,11 +1121,11 @@ void *GPUTransferBufferPool::Allocate(SDL_GPUDevice *device,
 struct AppState
 {
   UniqueHarfbuzzFont harfbuzz_font;
-  GPUTransferBufferPool transfer_pool;
 
   UniqueWindow main_window;
   UniqueWindowForGPUDevice main_window_for_gpu_device;
   UniqueGPUDevice gpu_device;
+  GPUTransferBufferPool transfer_pool;
 
   static constexpr std::uint32_t ATLAS_SIDE = 1024;
   static constexpr std::uint32_t ATLAS_PADDING = 1;
@@ -1146,8 +1159,8 @@ struct AppState
   UniqueGPUGraphicsPipeline solid_rect_pipeline;
   UniqueGPUComputePipeline difference_blend_pipeline;
 
-  UniqueGPUBuffer selection_instances;
-  std::uint32_t selection_instances_capacity = 0;
+  UniqueGPUBuffer selection_rects;
+  std::uint32_t selection_rects_bytesize = 0;
 
   void VerifySelectionBuffersCapacity(std::uint32_t num_selections);
   void WriteSelectionAreasForTransfer();
@@ -1432,8 +1445,8 @@ void GPURenderSequencer::DrawSelectedAreas()
   SDL_SetGPUScissor(render_pass.get(), &scissor);
 
   SDL_BindGPUGraphicsPipeline(render_pass.get(), app->selection_pipeline.get());
-  SDL_GPUBufferBinding instance_binding{app->selection_instances.get(), 0};
-  SDL_BindGPUVertexBuffers(render_pass.get(), 0, &instance_binding, 1);
+  SDL_GPUBufferBinding selection_binding{app->selection_rects.get(), 0};
+  SDL_BindGPUVertexBuffers(render_pass.get(), 0, &selection_binding, 1);
 
   struct alignas(16) RectUniform
   {
@@ -1493,10 +1506,12 @@ SDL_AppResult AppState::Iterate() noexcept
       ReflowSelections();
       selection_areas_flag = false;
     }
+    transfer_pool.current_block = nullptr;
     EngagedGPUCommandBuffer command_buffer =
         AcquireGPUCommandBuffer(gpu_device.get());
     RecordGPUCopies(command_buffer.get());
     RecordGPURender(command_buffer.get());
+    transfer_pool.Clear();
     return SDL_APP_CONTINUE;
   }
   catch (const std::runtime_error &e)
@@ -1823,11 +1838,15 @@ void AppState::PackAtlas()
         atlasPage = static_cast<std::uint32_t>(pageIdx);
       }
   GlyphAtlasCopier atlasCopier{};
-  atlasCopier.mapped_atlas =
-      MapGPUTransferBuffer(gpu_device.get(), atlas_transfer.get(), true);
-  std::memset(atlasCopier.mapped_atlas.get(), 0, ATLAS_SIDE * ATLAS_SIDE);
+  constexpr std::uint32_t ATLAS_TEXTURE_SIZE = ATLAS_SIDE * ATLAS_SIDE;
+  atlasCopier.transfer_begin = static_cast<unsigned char *>(
+      transfer_pool.Allocate(gpu_device.get(), ATLAS_TEXTURE_SIZE));
+  std::memset(atlasCopier.transfer_begin, 0, ATLAS_TEXTURE_SIZE);
   for (const auto &[cacheLabel, cacheItem] : atlas_cache)
     atlasCopier.CopyBitmap(cacheItem);
+  CopyGlyphAtlas copypass_task{transfer_pool.GetTransferBufferLocation()};
+  copypass_task.transfer_source.offset -= ATLAS_TEXTURE_SIZE;
+  copypass_tasks.push_back(copypass_task);
 }
 
 void GlyphAtlasCopier::CopyBitmap(const GlyphAtlasItem &cacheItem)
@@ -1845,9 +1864,7 @@ void GlyphAtlasCopier::CopyBitmapRow(std::uint32_t row)
   std::uint32_t atlasVertOffset = atlasY + row;
   std::uint32_t atlasFullOffset =
       atlasVertOffset * AppState::ATLAS_SIDE + atlasX;
-  unsigned char *transferBegin =
-      static_cast<unsigned char *>(mapped_atlas.get());
-  std::memcpy(transferBegin + atlasFullOffset, source, bitmap->width);
+  std::memcpy(transfer_begin + atlasFullOffset, source, bitmap->width);
 }
 
 void GlyphShapeItem::CreateRectInstancesBuffer()
@@ -1894,11 +1911,10 @@ void GlyphShapeItem::QueueVertexCopypass()
 {
   CreateRectInstancesBuffer();
   TransferRectInstances();
-  CopyGlyphVertices copypass_task{this};
-  copypass_task.transfer_source.transfer_buffer =
-      app->transfer_pool.GetBufferByIndex(app->transfer_pool.current_block_idx);
-  copypass_task.transfer_source.offset =
-      static_cast<std::uint32_t>(app->transfer_pool.current_block_offset);
+  CopyGlyphVertices copypass_task{
+      this, app->transfer_pool.GetTransferBufferLocation()};
+  copypass_task.transfer_source.offset -= static_cast<std::uint32_t>(
+      hb_buffer_get_length(harfbuzz_buffer.get()) * sizeof(RectInstance));
   app->copypass_tasks.push_back(copypass_task);
 }
 
@@ -2089,18 +2105,19 @@ std::vector<GlyphClusterSection> GlyphShapeItem::MakeClusterSections()
   return {std::from_range, sectionsAll};
 }
 
-void CopypassTaskVisitor::operator()(CopyGlyphAtlas) const
+void CopypassTaskVisitor::operator()(CopyGlyphAtlas task) const
 {
   SDL_GPUTextureTransferInfo source{};
-  source.transfer_buffer = app->atlas_transfer.get();
   source.pixels_per_row = AppState::ATLAS_SIDE;
   source.rows_per_layer = AppState::ATLAS_SIDE;
+  source.transfer_buffer = task.transfer_source.transfer_buffer;
+  source.offset = task.transfer_source.offset;
   SDL_GPUTextureRegion destination{};
   destination.texture = app->atlas_texture.get();
   destination.w = AppState::ATLAS_SIDE;
   destination.h = AppState::ATLAS_SIDE;
   destination.d = 1;
-  SDL_UploadToGPUTexture(copypass, &source, &destination, false);
+  SDL_UploadToGPUTexture(copypass, &source, &destination, true);
 }
 
 UniqueFreetypeGlyph AppState::GetFtGlyph(hb_codepoint_t glyphid, int phase)
@@ -2171,12 +2188,10 @@ void GlyphShapeItem::ReflowText()
 
 void CopypassTaskVisitor::operator()(CopySelectionAreas task) const
 {
-  SDL_GPUTransferBufferLocation source{
-      .transfer_buffer = app->selection_transfer.get(), .offset = 0};
   SDL_GPUBufferRegion destination{};
-  destination.buffer = app->selection_instances.get();
+  destination.buffer = app->selection_rects.get();
   destination.size = task.num_selections * sizeof(RectInstance);
-  SDL_UploadToGPUBuffer(copypass, &source, &destination, false);
+  SDL_UploadToGPUBuffer(copypass, &task.transfer_source, &destination, true);
 }
 
 void AppState::ReflowSelections()
@@ -2185,25 +2200,29 @@ void AppState::ReflowSelections()
       std::ranges::distance(selection_slots | std::views::join));
   VerifySelectionBuffersCapacity(num_selections);
   WriteSelectionAreasForTransfer();
-  copypass_tasks.push_back(CopySelectionAreas{num_selections});
+  CopySelectionAreas copypass_task{};
+  copypass_task.num_selections = num_selections;
+  copypass_task.transfer_source = transfer_pool.GetTransferBufferLocation();
+  copypass_task.transfer_source.offset -=
+      static_cast<std::uint32_t>(num_selections * sizeof(RectInstance));
+  copypass_tasks.push_back(copypass_task);
 }
 
 void AppState::VerifySelectionBuffersCapacity(std::uint32_t num_selections)
 {
-  std::uint32_t instances_size = num_selections * sizeof(RectInstance);
-  if (instances_size <= selection_instances_capacity)
+  std::uint32_t desired_size = num_selections * sizeof(RectInstance);
+  if (desired_size == selection_rects_bytesize)
     return;
-  selection_instances_capacity = std::max(1u << std::bit_width(instances_size),
-                                          selection_instances_capacity * 2u);
-  SDL_GPUBufferCreateInfo instances_info{.usage = SDL_GPU_BUFFERUSAGE_VERTEX,
-                                         .size = selection_instances_capacity};
-  selection_instances = CreateGPUBuffer(gpu_device.get(), &instances_info);
+  selection_rects_bytesize = desired_size;
+  SDL_GPUBufferCreateInfo buffer_info{.usage = SDL_GPU_BUFFERUSAGE_VERTEX,
+                                      .size = selection_rects_bytesize};
+  selection_rects = CreateGPUBuffer(gpu_device.get(), &buffer_info);
 }
 
 void AppState::WriteSelectionAreasForTransfer()
 {
-  UniqueGPUMappedBuffer selectionMapped =
-      MapGPUTransferBuffer(gpu_device.get(), selection_transfer.get(), true);
+  RectInstance *selection_transfer = static_cast<RectInstance *>(
+      transfer_pool.Allocate(gpu_device.get(), selection_rects_bytesize));
   auto selectionAreas =
       selection_slots | std::views::join | std::views::enumerate;
   for (const auto &[idx, selectionArea] : selectionAreas)
@@ -2216,8 +2235,7 @@ void AppState::WriteSelectionAreasForTransfer()
     rect_instance.rect_size[1] = static_cast<float>(rectH);
     rect_instance.uv_rect[2] = 1.0f;
     rect_instance.uv_rect[3] = 1.0f;
-    std::memcpy(static_cast<RectInstance *>(selectionMapped.get()) + idx,
-                &rect_instance, sizeof(RectInstance));
+    std::memcpy(selection_transfer + idx, &rect_instance, sizeof(RectInstance));
   }
 }
 
@@ -2242,10 +2260,7 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
     for (GlyphShapeItem *shapeItem : app->shape_items)
       atlasInserted |= shapeItem->ReshapeText();
     if (atlasInserted)
-    {
       app->PackAtlas();
-      app->copypass_tasks.push_back(CopyGlyphAtlas{});
-    }
     for (GlyphShapeItem *shapeItem : app->shape_items)
       shapeItem->ReflowText();
     auto [windowW, windowH] = GetWindowSizeInPixels(app->main_window.get());
