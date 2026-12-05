@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <array>
-#include <bitset>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -8,8 +7,7 @@
 #include <flat_map>
 #include <format>
 #include <generator>
-#include <inplace_vector>
-#include <memory>
+#include <list>
 #include <ranges>
 #include <stdexcept>
 #include <string>
@@ -1129,11 +1127,7 @@ struct AppState
   UniqueGPUTexture atlas_texture;
   GlyphAtlasCache atlas_cache;
 
-  const char *SHAPE_STR_ONE = "Hello figure kerning Text";
-  GlyphShapeItem caption_one{.app = this, .shape_str = SHAPE_STR_ONE};
-  const char *SHAPE_STR_TWO = "The quick brown fox jumps over the lazy dog.";
-  GlyphShapeItem caption_two{.app = this, .shape_str = SHAPE_STR_TWO};
-  std::vector<GlyphShapeItem *> shape_items{&caption_one, &caption_two};
+  std::list<GlyphShapeItem> shape_items;
 
   UniqueFreetypeGlyph GetFtGlyph(hb_codepoint_t glyphid, int phase);
   const FT_Glyph_Metrics &GetFtMetricsForCodepoint(FT_ULong codepoint);
@@ -2254,22 +2248,30 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
     AppState *app = new AppState{};
     *appstate = app;
     app->Instantiate(globalFTLibrary);
-    bool atlasInserted{};
-    for (GlyphShapeItem *shapeItem : app->shape_items)
-      atlasInserted |= shapeItem->ReshapeText();
-    if (atlasInserted)
+
+    GlyphShapeItem &caption_one = app->shape_items.emplace_back(app);
+    caption_one.shape_str = "Hello figure kerning Text";
+    GlyphShapeItem &caption_two = app->shape_items.emplace_back(app);
+    caption_two.shape_str = "The quick brown fox jumps over the lazy dog.";
+
+    bool atlas_modified{};
+    for (GlyphShapeItem &shape_item : app->shape_items)
+      atlas_modified |= shape_item.ReshapeText();
+    if (atlas_modified)
       app->PackAtlas();
-    for (GlyphShapeItem *shapeItem : app->shape_items)
-      shapeItem->ReflowText();
+    for (GlyphShapeItem &shape_item : app->shape_items)
+      shape_item.ReflowText();
+
     auto [windowW, windowH] = GetWindowSizeInPixels(app->main_window.get());
-    app->caption_one.translate_x = 0.5 * static_cast<double>(windowW) -
-                                   app->caption_one.GetMeasuredW() * 0.5;
-    app->caption_one.translate_y = 5.0 / 12.0 * static_cast<double>(windowH) -
-                                   app->caption_one.GetMeasuredH() * 0.5;
-    app->caption_two.translate_x = 0.5 * static_cast<double>(windowW) -
-                                   app->caption_two.GetMeasuredW() * 0.5;
-    app->caption_two.translate_y = 7.0 / 12.0 * static_cast<double>(windowH) -
-                                   app->caption_two.GetMeasuredH() * 0.5;
+    caption_one.translate_x =
+        0.5 * static_cast<double>(windowW) - caption_one.GetMeasuredW() * 0.5;
+    caption_one.translate_y = 5.0 / 12.0 * static_cast<double>(windowH) -
+                              caption_one.GetMeasuredH() * 0.5;
+    caption_two.translate_x =
+        0.5 * static_cast<double>(windowW) - caption_two.GetMeasuredW() * 0.5;
+    caption_two.translate_y = 7.0 / 12.0 * static_cast<double>(windowH) -
+                              caption_two.GetMeasuredH() * 0.5;
+
     return SDL_APP_CONTINUE;
   }
   catch (const std::runtime_error &e)
