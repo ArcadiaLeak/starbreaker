@@ -995,22 +995,16 @@ struct GPURenderSequencer
   void DrawMarqueeTool();
 };
 
-struct SelectionDragState
-{
-  std::uint32_t selection_idx, shape_item_idx;
-  std::array<double, 2> mouse_segment;
-};
-
 struct SelectionEventHandler
 {
   AppState *app;
-  std::optional<SelectionDragState> drag_state;
-  double marquee_x, marquee_y;
-  double marquee_w, marquee_h;
+  double marquee_x, marquee_y, marquee_w, marquee_h;
   bool is_marquee_visible;
+  std::uint32_t selection_idx, shape_item_idx;
+  bool covers_shape_item;
 
   std::uint32_t FindUnoccupiedSlot();
-  void CopyDragState();
+  void AdjustShapeItemCoverage();
 
   void HandleMouseButtonLDown(const SDL_MouseButtonEvent &event);
   void HandleMouseButtonLUp(const SDL_MouseButtonEvent &event);
@@ -1557,28 +1551,18 @@ std::uint32_t SelectionEventHandler::FindUnoccupiedSlot()
       std::distance(app->selection_slots.begin(), selection_it));
 }
 
-void SelectionEventHandler::CopyDragState()
+void SelectionEventHandler::AdjustShapeItemCoverage()
 {
   auto &[selectionX, selectionY, selectionW, selectionH] =
-      *app->selection_slots[drag_state->selection_idx];
-  const auto &[mouseA, mouseB] = drag_state->mouse_segment;
-  selectionX = std::min(mouseA, mouseB);
+      *app->selection_slots[selection_idx];
+  selectionX = std::min(marquee_x, marquee_x + marquee_w);
   constexpr double MIN_SELECTION_W = 2.0;
-  selectionW = std::max(std::abs(mouseA - mouseB), MIN_SELECTION_W);
+  selectionW = std::max(std::abs(marquee_w), MIN_SELECTION_W);
   auto [captionX, captionY, captionW, captionH] =
       app->shape_items[drag_state->shape_item_idx]->GetBoundingBox();
   selectionY = captionY;
   selectionH = captionH;
   app->selection_areas_flag = true;
-}
-
-bool IsPointInside(const std::array<double, 2> &point,
-                   const std::array<double, 4> &rectangle)
-{
-  const auto &[pointX, pointY] = point;
-  const auto &[rectangleX, rectangleY, rectangleW, rectangleH] = rectangle;
-  return (pointX >= rectangleX) && (pointX <= rectangleX + rectangleW) &&
-         (pointY >= rectangleY) && (pointY <= rectangleY + rectangleH);
 }
 
 void SelectionEventHandler::HandleMouseButtonLDown(
@@ -1594,7 +1578,7 @@ void SelectionEventHandler::HandleMouseButtonLDown(
       drag_state->selection_idx = FindUnoccupiedSlot();
       std::get<0>(drag_state->mouse_segment) = event.x;
       std::get<1>(drag_state->mouse_segment) = event.x;
-      CopyDragState();
+      AdjustShapeItemCoverage();
       break;
     }
 }
@@ -1702,7 +1686,7 @@ void SelectionEventHandler::HandleMouseMotion(const SDL_MouseMotionEvent &event)
   float captionMax = static_cast<float>(captionX + captionW);
   std::get<1>(drag_state->mouse_segment) =
       std::clamp(event.x, captionMin, captionMax);
-  CopyDragState();
+  AdjustShapeItemCoverage();
 }
 
 SDL_AppResult AppState::HandleEvent(SDL_Event *event)
