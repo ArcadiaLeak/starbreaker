@@ -916,6 +916,7 @@ struct GlyphShapeItem
   AppState *app;
   UniqueHarfbuzzBuffer harfbuzz_buffer;
   std::string shape_str;
+  double vh_position;
 
   double translate_x = 0, translate_y = 0;
   double x_min = 0, x_max = 0;
@@ -923,6 +924,8 @@ struct GlyphShapeItem
   double GetMeasuredW() const noexcept { return x_max - x_min; }
   double GetMeasuredH() const noexcept { return y_max - y_min; }
   std::array<double, 4> GetBoundingBox() const noexcept;
+
+  void HandleWindowResize(double window_w, double window_h);
 
   std::vector<GlyphGeometry> glyph_geometries;
   std::vector<GlyphCaretStep> glyph_steps;
@@ -998,7 +1001,8 @@ struct SelectionEventHandler
   AppState *app;
   double marquee_x, marquee_y, marquee_w, marquee_h;
   bool is_marquee_visible;
-  std::uint32_t selection_idx, shape_item_idx;
+  std::uint32_t selection_idx;
+  GlyphShapeItem *covered_item;
   bool covers_shape_item;
 
   std::uint32_t FindUnoccupiedSlot();
@@ -1361,26 +1365,26 @@ void GPURenderSequencer::DrawScene(SDL_GPUTexture *scene_texture,
     float viewport[2];
     float translate[2];
   };
-  for (const GlyphShapeItem *shape_item : app->shape_items)
+  for (const GlyphShapeItem &shape_item : app->shape_items)
   {
-    SDL_GPUBufferBinding instance_binding{shape_item->rect_instances.get(), 0};
+    SDL_GPUBufferBinding instance_binding{shape_item.rect_instances.get(), 0};
     SDL_BindGPUVertexBuffers(render_pass.get(), 0, &instance_binding, 1);
 
     RectUniform rect_uni{};
     rect_uni.viewport[0] = static_cast<float>(swapchain_w);
     rect_uni.viewport[1] = static_cast<float>(swapchain_h);
     double vertical_translate = static_cast<double>(swapchain_h) -
-                                shape_item->GetMeasuredH() -
-                                shape_item->translate_y;
+                                shape_item.GetMeasuredH() -
+                                shape_item.translate_y;
     rect_uni.translate[0] =
-        static_cast<float>(std::trunc(shape_item->translate_x));
+        static_cast<float>(std::trunc(shape_item.translate_x));
     rect_uni.translate[1] = static_cast<float>(std::trunc(vertical_translate));
 
     SDL_PushGPUVertexUniformData(command_buffer, 0, &rect_uni,
                                  sizeof(RectUniform));
 
     std::uint32_t num_instances =
-        hb_buffer_get_length(shape_item->harfbuzz_buffer.get());
+        hb_buffer_get_length(shape_item.harfbuzz_buffer.get());
     SDL_DrawGPUPrimitives(render_pass.get(), 4, num_instances, 0, 0);
   }
 }
@@ -1564,11 +1568,10 @@ void SelectionEventHandler::HandleMouseButtonLDown(
 {
   for (std::optional<std::array<double, 4>> &selection : app->selection_slots)
     selection.reset();
-  for (const auto &[idx, shapeItem] : app->shape_items | std::views::enumerate)
-    if (IsPointInside({event.x, event.y}, shapeItem->GetBoundingBox()))
+  for (GlyphShapeItem &shape_item : app->shape_items)
+    if (IsPointInside({event.x, event.y}, shape_item.GetBoundingBox()))
     {
-      drag_state.emplace();
-      drag_state->shape_item_idx = static_cast<std::uint32_t>(idx);
+      covered_item = &shape_item;
       drag_state->selection_idx = FindUnoccupiedSlot();
       std::get<0>(drag_state->mouse_segment) = event.x;
       std::get<1>(drag_state->mouse_segment) = event.x;
@@ -1714,14 +1717,9 @@ SDL_AppResult AppState::HandleEvent(SDL_Event *event)
 
 SDL_AppResult AppState::HandleWindowResize(const SDL_WindowEvent &event)
 {
-  caption_one.translate_x =
-      0.5 * static_cast<double>(event.data1) - caption_one.GetMeasuredW() * 0.5;
-  caption_one.translate_y = 5.0 / 12.0 * static_cast<double>(event.data2) -
-                            caption_one.GetMeasuredH() * 0.5;
-  caption_two.translate_x =
-      0.5 * static_cast<double>(event.data1) - caption_two.GetMeasuredW() * 0.5;
-  caption_two.translate_y = 7.0 / 12.0 * static_cast<double>(event.data2) -
-                            caption_two.GetMeasuredH() * 0.5;
+  for (GlyphShapeItem &shape_item : shape_items)
+    shape_item.HandleWindowResize(static_cast<double>(event.data1),
+                                  static_cast<double>(event.data2));
   return SDL_APP_CONTINUE;
 }
 
@@ -2231,6 +2229,12 @@ void AppState::WriteSelectionAreasForTransfer()
   }
 }
 
+void GlyphShapeItem::HandleWindowResize(double window_w, double window_h)
+{
+  translate_x = 0.5 * window_w - GetMeasuredW() * 0.5;
+  translate_y = vh_position * window_h - GetMeasuredH() * 0.5;
+}
+
 SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
 {
   if (not SDL_InitSubSystem(SDL_INIT_VIDEO))
@@ -2251,8 +2255,10 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
 
     GlyphShapeItem &caption_one = app->shape_items.emplace_back(app);
     caption_one.shape_str = "Hello figure kerning Text";
+    caption_one.vh_position = 5.0 / 12.0;
     GlyphShapeItem &caption_two = app->shape_items.emplace_back(app);
     caption_two.shape_str = "The quick brown fox jumps over the lazy dog.";
+    caption_one.vh_position = 7.0 / 12.0;
 
     bool atlas_modified{};
     for (GlyphShapeItem &shape_item : app->shape_items)
@@ -2263,14 +2269,10 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
       shape_item.ReflowText();
 
     auto [windowW, windowH] = GetWindowSizeInPixels(app->main_window.get());
-    caption_one.translate_x =
-        0.5 * static_cast<double>(windowW) - caption_one.GetMeasuredW() * 0.5;
-    caption_one.translate_y = 5.0 / 12.0 * static_cast<double>(windowH) -
-                              caption_one.GetMeasuredH() * 0.5;
-    caption_two.translate_x =
-        0.5 * static_cast<double>(windowW) - caption_two.GetMeasuredW() * 0.5;
-    caption_two.translate_y = 7.0 / 12.0 * static_cast<double>(windowH) -
-                              caption_two.GetMeasuredH() * 0.5;
+    caption_one.HandleWindowResize(static_cast<double>(windowW),
+                                   static_cast<double>(windowH));
+    caption_two.HandleWindowResize(static_cast<double>(windowW),
+                                   static_cast<double>(windowH));
 
     return SDL_APP_CONTINUE;
   }
