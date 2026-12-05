@@ -1118,6 +1118,14 @@ void *GPUTransferBufferPool::Allocate(SDL_GPUDevice *device,
   return current_block.get();
 }
 
+struct MarqueeEventHandler
+{
+  AppState *app;
+  std::array<double, 2> position;
+  std::array<double, 2> sides;
+  bool is_visible;
+};
+
 struct AppState
 {
   UniqueHarfbuzzFont harfbuzz_font;
@@ -1150,6 +1158,8 @@ struct AppState
   SelectionEventHandler selection_handler{this};
   std::vector<std::optional<std::array<double, 4>>> selection_slots;
   bool selection_areas_flag = false;
+
+  MarqueeEventHandler marquee_handler{this};
 
   UniqueGPUSampler sampler;
   UniqueGPUGraphicsPipeline swapchain_glyph_pipeline;
@@ -1270,15 +1280,21 @@ void AppState::RecordGPURender(SDL_GPUCommandBuffer *command_buffer)
 
 void GPURenderSequencer::DrawMarqueeTool()
 {
+  if (not app->marquee_handler.is_visible)
+    return;
   SDL_BindGPUGraphicsPipeline(render_pass.get(),
                               app->solid_rect_pipeline.get());
   RectImageUniform vertex_uniform{};
   vertex_uniform.uv_rect[2] = 1.0f;
   vertex_uniform.uv_rect[3] = 1.0f;
-  vertex_uniform.rect_position[0] = 300.0f;
-  vertex_uniform.rect_position[1] = 200.0f;
-  vertex_uniform.rect_size[0] = 200.0f;
-  vertex_uniform.rect_size[1] = 200.0f;
+  vertex_uniform.rect_position[0] =
+      static_cast<float>(std::get<0>(app->marquee_handler.position));
+  vertex_uniform.rect_position[1] =
+      static_cast<float>(std::get<1>(app->marquee_handler.position));
+  vertex_uniform.rect_size[0] =
+      static_cast<float>(std::get<0>(app->marquee_handler.sides));
+  vertex_uniform.rect_size[1] =
+      static_cast<float>(std::get<1>(app->marquee_handler.sides));
   vertex_uniform.viewport[0] = static_cast<float>(swapchain_w);
   vertex_uniform.viewport[1] = static_cast<float>(swapchain_h);
   SDL_PushGPUVertexUniformData(command_buffer, 0, &vertex_uniform,
