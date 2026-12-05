@@ -1179,7 +1179,9 @@ struct AppState
   std::vector<CopypassTask> copypass_tasks;
 
   SDL_AppResult Iterate() noexcept;
-  SDL_AppResult HandleEvent(SDL_Event *event) noexcept;
+
+  SDL_AppResult HandleEvent(SDL_Event *event);
+  SDL_AppResult HandleWindowResize(const SDL_WindowEvent &event);
 
   void Instantiate(FT_Library library);
   void RecordGPUCopies(SDL_GPUCommandBuffer *command_buffer);
@@ -1710,7 +1712,7 @@ void SelectionEventHandler::HandleMouseMotion(const SDL_MouseMotionEvent &event)
   CopyDragState();
 }
 
-SDL_AppResult AppState::HandleEvent(SDL_Event *event) noexcept
+SDL_AppResult AppState::HandleEvent(SDL_Event *event)
 {
   switch (event->type)
   {
@@ -1729,17 +1731,7 @@ SDL_AppResult AppState::HandleEvent(SDL_Event *event) noexcept
     return SDL_APP_CONTINUE;
 
   case SDL_EVENT_WINDOW_RESIZED:
-    caption_one.translate_x = 0.5 * static_cast<double>(event->window.data1) -
-                              caption_one.GetMeasuredW() * 0.5;
-    caption_one.translate_y =
-        5.0 / 12.0 * static_cast<double>(event->window.data2) -
-        caption_one.GetMeasuredH() * 0.5;
-    caption_two.translate_x = 0.5 * static_cast<double>(event->window.data1) -
-                              caption_two.GetMeasuredW() * 0.5;
-    caption_two.translate_y =
-        7.0 / 12.0 * static_cast<double>(event->window.data2) -
-        caption_two.GetMeasuredH() * 0.5;
-    return SDL_APP_CONTINUE;
+    return HandleWindowResize(event->window);
 
   case SDL_EVENT_QUIT:
     return SDL_APP_SUCCESS;
@@ -1747,6 +1739,19 @@ SDL_AppResult AppState::HandleEvent(SDL_Event *event) noexcept
   default:
     return SDL_APP_CONTINUE;
   }
+}
+
+SDL_AppResult AppState::HandleWindowResize(const SDL_WindowEvent &event)
+{
+  caption_one.translate_x =
+      0.5 * static_cast<double>(event.data1) - caption_one.GetMeasuredW() * 0.5;
+  caption_one.translate_y = 5.0 / 12.0 * static_cast<double>(event.data2) -
+                            caption_one.GetMeasuredH() * 0.5;
+  caption_two.translate_x =
+      0.5 * static_cast<double>(event.data1) - caption_two.GetMeasuredW() * 0.5;
+  caption_two.translate_y = 7.0 / 12.0 * static_cast<double>(event.data2) -
+                            caption_two.GetMeasuredH() * 0.5;
+  return SDL_APP_CONTINUE;
 }
 
 bool GlyphShapeItem::VerifyAtlasCache()
@@ -2317,6 +2322,14 @@ SDL_AppResult SDL_AppIterate(void *appstate)
 
 SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event)
 {
-  AppState *app = static_cast<AppState *>(appstate);
-  return app->HandleEvent(event);
+  try
+  {
+    AppState *app = static_cast<AppState *>(appstate);
+    return app->HandleEvent(event);
+  }
+  catch (const std::runtime_error &e)
+  {
+    SDL_Log("[AppEvent] %s", e.what());
+    return SDL_APP_FAILURE;
+  }
 }
