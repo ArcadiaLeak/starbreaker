@@ -1526,14 +1526,20 @@ std::array<double, 4> GlyphShapeItem::GetBoundingBox() const noexcept
 
 void SelectionEventHandler::CopyDragState()
 {
-  std::shared_ptr selection_area{drag_state->attached_selection};
-  auto &[selectionX, selectionY, selectionW, selectionH] = *selection_area;
-  const auto &[mouseA, mouseB] = drag_state->mouse_segment;
-  selectionX = std::min(mouseA, mouseB);
-  constexpr double MIN_SELECTION_W = 2.0;
-  selectionW = std::max(std::abs(mouseA - mouseB), MIN_SELECTION_W);
   auto [captionX, captionY, captionW, captionH] =
       std::shared_ptr{drag_state->attached_shape_item}->GetBoundingBox();
+
+  std::shared_ptr selection_area{drag_state->attached_selection};
+  auto &[selectionX, selectionY, selectionW, selectionH] = *selection_area;
+
+  double mouse_a = std::ranges::min(drag_state->mouse_segment);
+  double mouse_b = std::ranges::max(drag_state->mouse_segment);
+  selectionX = std::max(mouse_a, captionX);
+
+  constexpr double MIN_SELECTION_W = 2.0;
+  selectionW = std::min(std::max(mouse_b - selectionX, MIN_SELECTION_W),
+                        captionW - selectionX + captionX);
+
   selectionY = captionY;
   selectionH = captionH;
   app->selection_areas_modified = true;
@@ -1672,12 +1678,7 @@ void SelectionEventHandler::HandleMouseMotion(const SDL_MouseMotionEvent &event)
 {
   if (not drag_state.has_value())
     return;
-  auto [captionX, captionY, captionW, captionH] =
-      std::shared_ptr{drag_state->attached_shape_item}->GetBoundingBox();
-  float captionMin = static_cast<float>(captionX);
-  float captionMax = static_cast<float>(captionX + captionW);
-  std::get<1>(drag_state->mouse_segment) =
-      std::clamp(event.x, captionMin, captionMax);
+  std::get<1>(drag_state->mouse_segment) = event.x;
   CopyDragState();
 }
 
