@@ -996,7 +996,8 @@ struct SelectionDragState
 {
   std::weak_ptr<std::array<double, 4>> attached_selection;
   std::weak_ptr<GlyphShapeItem> attached_shape_item;
-  std::array<double, 2> mouse_segment;
+  std::array<double, 2> vert_segment;
+  std::array<double, 2> horz_segment;
 };
 
 struct SelectionEventHandler
@@ -1146,6 +1147,8 @@ struct AppState
   std::vector<std::shared_ptr<std::array<double, 4>>> selection_areas;
   bool selection_areas_modified = false;
 
+  std::array<double, 4> marquee_rect{300.0, 0.0, 200.0, 200.0};
+
   UniqueGPUSampler sampler;
   UniqueGPUGraphicsPipeline swapchain_glyph_pipeline;
   UniqueGPUGraphicsPipeline offscreen_glyph_pipeline;
@@ -1268,10 +1271,14 @@ void GPURenderSequencer::DrawMarqueeTool()
   RectImageUniform vertex_uniform{};
   vertex_uniform.uv_rect[2] = 1.0f;
   vertex_uniform.uv_rect[3] = 1.0f;
-  vertex_uniform.rect_position[0] = 300.0f;
-  vertex_uniform.rect_position[1] = 200.0f;
-  vertex_uniform.rect_size[0] = 200.0f;
-  vertex_uniform.rect_size[1] = 200.0f;
+
+  auto [marquee_x, marquee_y, marquee_w, marquee_h] = app->marquee_rect;
+  vertex_uniform.rect_position[0] = static_cast<float>(marquee_x);
+  vertex_uniform.rect_position[1] = static_cast<float>(swapchain_h) -
+                                    static_cast<float>(marquee_y + marquee_h);
+  vertex_uniform.rect_size[0] = static_cast<float>(marquee_w);
+  vertex_uniform.rect_size[1] = static_cast<float>(marquee_h);
+
   vertex_uniform.viewport[0] = static_cast<float>(swapchain_w);
   vertex_uniform.viewport[1] = static_cast<float>(swapchain_h);
   SDL_PushGPUVertexUniformData(command_buffer, 0, &vertex_uniform,
@@ -1532,17 +1539,24 @@ void SelectionEventHandler::CopyDragState()
   std::shared_ptr selection_area{drag_state->attached_selection};
   auto &[selectionX, selectionY, selectionW, selectionH] = *selection_area;
 
-  double mouse_a = std::ranges::min(drag_state->mouse_segment);
-  double mouse_b = std::ranges::max(drag_state->mouse_segment);
-  selectionX = std::max(mouse_a, captionX);
+  double horz_a = std::ranges::min(drag_state->horz_segment);
+  double horz_b = std::ranges::max(drag_state->horz_segment);
+  selectionX = std::max(horz_a, captionX);
 
   constexpr double MIN_SELECTION_W = 2.0;
-  selectionW = std::min(std::max(mouse_b - selectionX, MIN_SELECTION_W),
+  selectionW = std::min(std::max(horz_b - selectionX, MIN_SELECTION_W),
                         captionW - selectionX + captionX);
 
   selectionY = captionY;
   selectionH = captionH;
   app->selection_areas_modified = true;
+
+  double vert_a = std::ranges::min(drag_state->vert_segment);
+  double vert_b = std::ranges::max(drag_state->vert_segment);
+  std::get<0>(app->marquee_rect) = horz_a;
+  std::get<1>(app->marquee_rect) = vert_a;
+  std::get<2>(app->marquee_rect) = horz_b - horz_a;
+  std::get<3>(app->marquee_rect) = vert_b - vert_a;
 }
 
 bool IsPointInside(const std::array<double, 2> &point,
@@ -1573,8 +1587,8 @@ void SelectionEventHandler::HandleMouseButtonLDown(
   drag_state.emplace();
   drag_state->attached_shape_item = *shape_item_it;
   drag_state->attached_selection = selection_area;
-  std::get<0>(drag_state->mouse_segment) = event.x;
-  std::get<1>(drag_state->mouse_segment) = event.x;
+  drag_state->horz_segment = {event.x, event.x};
+  drag_state->vert_segment = {event.y, event.y};
   CopyDragState();
 }
 
@@ -1631,7 +1645,7 @@ void SelectionEventHandler::HandleMouseButtonLUp(
     return;
   std::shared_ptr<GlyphShapeItem> shape_item{drag_state->attached_shape_item};
   auto [captionX, captionY, captionW, captionH] = shape_item->GetBoundingBox();
-  std::array<double, 2> screenX{drag_state->mouse_segment};
+  std::array<double, 2> screenX{drag_state->horz_segment};
   std::ranges::sort(screenX);
 
   double startX = std::get<0>(screenX) - captionX;
@@ -1678,7 +1692,8 @@ void SelectionEventHandler::HandleMouseMotion(const SDL_MouseMotionEvent &event)
 {
   if (not drag_state.has_value())
     return;
-  std::get<1>(drag_state->mouse_segment) = event.x;
+  std::get<1>(drag_state->horz_segment) = event.x;
+  std::get<1>(drag_state->vert_segment) = event.y;
   CopyDragState();
 }
 
