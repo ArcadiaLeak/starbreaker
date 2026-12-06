@@ -1555,16 +1555,10 @@ void MouseHandler::AdjustShapeItemCoverage()
 void MouseHandler::HandleLButtonDown(const SDL_MouseButtonEvent &event)
 {
   app->selection_areas.clear();
-  for (GlyphShapeItem &shape_item : app->shape_items)
-    if (IsPointInside({event.x, event.y}, shape_item.GetBoundingBox()))
-    {
-      covered_item = &shape_item;
-      drag_state->selection_idx = FindUnoccupiedSlot();
-      std::get<0>(drag_state->mouse_segment) = event.x;
-      std::get<1>(drag_state->mouse_segment) = event.x;
-      AdjustShapeItemCoverage();
-      break;
-    }
+  mouse_state = MouseState::HELD;
+  marquee_x = static_cast<double>(event.x);
+  marquee_y = static_cast<double>(event.y);
+  marquee_w = 0, marquee_h = 0;
 }
 
 std::uint32_t GlyphShapeItem::FindCodepointOffset(double screenX) const
@@ -1615,31 +1609,38 @@ GlyphShapeItem::FindClusterOffset(std::uint32_t textOffset) const
 
 void MouseHandler::HandleLButtonUp(const SDL_MouseButtonEvent &event)
 {
-  if (not drag_state.has_value())
+  if (mouse_state == MouseState::LOOSE)
     return;
-  const GlyphShapeItem *shapeItem =
-      app->shape_items[drag_state->shape_item_idx];
-  auto [captionX, captionY, captionW, captionH] = shapeItem->GetBoundingBox();
-  std::array<double, 2> screenX{drag_state->mouse_segment};
-  std::ranges::sort(screenX);
+  if (mouse_state == MouseState::HELD)
+  {
+    mouse_state = MouseState::LOOSE;
+    return;
+  }
+  std::shared_ptr<const GlyphShapeItem> shape_item = attached_shape_item.lock();
+  if (not shape_item)
+    return;
+  auto [caption_x, caption_y, caption_w, caption_h] =
+      shape_item->GetBoundingBox();
 
-  double startX = std::get<0>(screenX) - captionX;
-  std::uint32_t codepointStart = shapeItem->FindCodepointOffset(startX);
-  std::pair<std::uint32_t, double> clusterStart =
-      shapeItem->FindClusterOffset(codepointStart);
+  std::array<double, 2> screen_segment{marquee_x, marquee_x + marquee_w};
+  std::ranges::sort(screen_segment);
 
-  double finalX = std::get<1>(screenX) - captionX;
-  std::uint32_t codepointFinal = shapeItem->FindCodepointOffset(finalX);
-  std::pair<std::uint32_t, double> clusterFinal =
-      shapeItem->FindClusterOffset(codepointFinal);
+  double start_x = std::get<0>(screen_segment) - caption_x;
+  std::uint32_t codepoint_start = shape_item->FindCodepointOffset(start_x);
+  std::pair<std::uint32_t, double> cluster_start =
+      shape_item->FindClusterOffset(codepoint_start);
+
+  double final_x = std::get<1>(screen_segment) - caption_x;
+  std::uint32_t codepoint_final = shape_item->FindCodepointOffset(final_x);
+  std::pair<std::uint32_t, double> cluster_final =
+      shape_item->FindClusterOffset(codepoint_final);
 
   auto [measureL, measureR, measureT, measureB] =
-      shapeItem->MeasureText(clusterStart, clusterFinal, true);
+      shape_item->MeasureText(cluster_start, cluster_final, true);
   double measureW = measureR - measureL;
   double measureH = measureB - measureT;
 
-  std::optional<std::array<double, 4>> &selection =
-      app->selection_slots[drag_state->selection_idx];
+  std::shared_ptr<std::array<double, 4>> selection{attached_area};
   if (measureL == measureR)
     selection.reset();
   else
@@ -1655,21 +1656,24 @@ void MouseHandler::HandleLButtonUp(const SDL_MouseButtonEvent &event)
   }
 
   app->selection_areas_modified = true;
-  drag_state.reset();
+  mouse_state = MouseState::LOOSE;
 }
 
 void MouseHandler::HandleMotion(const SDL_MouseMotionEvent &event)
 {
-  if (not drag_state.has_value())
+  if (mouse_state == MouseState::LOOSE)
     return;
-  const GlyphShapeItem *shapeItem =
-      app->shape_items[drag_state->shape_item_idx];
-  auto [captionX, captionY, captionW, captionH] = shapeItem->GetBoundingBox();
-  float captionMin = static_cast<float>(captionX);
-  float captionMax = static_cast<float>(captionX + captionW);
-  std::get<1>(drag_state->mouse_segment) =
-      std::clamp(event.x, captionMin, captionMax);
-  AdjustShapeItemCoverage();
+
+  constexpr double MARQUEE_SIDE_THRESHOLD = 50.0;
+  if (mouse_state == MouseState::HELD && marquee_w >= MARQUEE_SIDE_THRESHOLD &&
+      marquee_h >= MARQUEE_SIDE_THRESHOLD)
+  {
+    mouse_state = MouseState::MARQUEE;
+    return;
+  }
+
+  marquee_w = static_cast<double>(event.x) - marquee_x;
+  marquee_h = static_cast<double>(event.y) - marquee_y;
 }
 
 SDL_AppResult AppState::HandleEvent(SDL_Event *event)
