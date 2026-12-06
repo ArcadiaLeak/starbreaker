@@ -994,7 +994,8 @@ struct GPURenderSequencer
 
 struct SelectionDragState
 {
-  std::uint32_t selection_idx, shape_item_idx;
+  std::uint32_t selection_idx;
+  std::weak_ptr<GlyphShapeItem> attached_shape_item;
   std::array<double, 2> mouse_segment;
 };
 
@@ -1129,11 +1130,9 @@ struct AppState
   UniqueGPUTexture atlas_texture;
   GlyphAtlasCache atlas_cache;
 
-  const char *SHAPE_STR_ONE = "Hello figure kerning Text";
-  GlyphShapeItem caption_one{.app = this, .shape_str = SHAPE_STR_ONE};
-  const char *SHAPE_STR_TWO = "The quick brown fox jumps over the lazy dog.";
-  GlyphShapeItem caption_two{.app = this, .shape_str = SHAPE_STR_TWO};
-  std::vector<GlyphShapeItem *> shape_items{&caption_one, &caption_two};
+  std::weak_ptr<GlyphShapeItem> caption_one_weak;
+  std::weak_ptr<GlyphShapeItem> caption_two_weak;
+  std::vector<std::shared_ptr<GlyphShapeItem>> shape_items;
 
   UniqueFreetypeGlyph GetFtGlyph(hb_codepoint_t glyphid, int phase);
   const FT_Glyph_Metrics &GetFtMetricsForCodepoint(FT_ULong codepoint);
@@ -1359,7 +1358,7 @@ void GPURenderSequencer::DrawScene(SDL_GPUTexture *scene_texture,
     float viewport[2];
     float translate[2];
   };
-  for (const GlyphShapeItem *shape_item : app->shape_items)
+  for (const std::shared_ptr<GlyphShapeItem> &shape_item : app->shape_items)
   {
     SDL_GPUBufferBinding instance_binding{shape_item->rect_instances.get(), 0};
     SDL_BindGPUVertexBuffers(render_pass.get(), 0, &instance_binding, 1);
@@ -1552,7 +1551,7 @@ void SelectionEventHandler::CopyDragState()
   constexpr double MIN_SELECTION_W = 2.0;
   selectionW = std::max(std::abs(mouseA - mouseB), MIN_SELECTION_W);
   auto [captionX, captionY, captionW, captionH] =
-      app->shape_items[drag_state->shape_item_idx]->GetBoundingBox();
+      std::shared_ptr{drag_state->attached_shape_item}->GetBoundingBox();
   selectionY = captionY;
   selectionH = captionH;
   app->selection_areas_flag = true;
@@ -1572,11 +1571,11 @@ void SelectionEventHandler::HandleMouseButtonLDown(
 {
   for (std::optional<std::array<double, 4>> &selection : app->selection_slots)
     selection.reset();
-  for (const auto &[idx, shapeItem] : app->shape_items | std::views::enumerate)
-    if (IsPointInside({event.x, event.y}, shapeItem->GetBoundingBox()))
+  for (const std::shared_ptr<GlyphShapeItem> &shape_item : app->shape_items)
+    if (IsPointInside({event.x, event.y}, shape_item->GetBoundingBox()))
     {
       drag_state.emplace();
-      drag_state->shape_item_idx = static_cast<std::uint32_t>(idx);
+      drag_state->attached_shape_item = shape_item;
       drag_state->selection_idx = FindUnoccupiedSlot();
       std::get<0>(drag_state->mouse_segment) = event.x;
       std::get<1>(drag_state->mouse_segment) = event.x;
@@ -1636,24 +1635,23 @@ void SelectionEventHandler::HandleMouseButtonLUp(
 {
   if (not drag_state.has_value())
     return;
-  const GlyphShapeItem *shapeItem =
-      app->shape_items[drag_state->shape_item_idx];
-  auto [captionX, captionY, captionW, captionH] = shapeItem->GetBoundingBox();
+  std::shared_ptr<GlyphShapeItem> shape_item{drag_state->attached_shape_item};
+  auto [captionX, captionY, captionW, captionH] = shape_item->GetBoundingBox();
   std::array<double, 2> screenX{drag_state->mouse_segment};
   std::ranges::sort(screenX);
 
   double startX = std::get<0>(screenX) - captionX;
-  std::uint32_t codepointStart = shapeItem->FindCodepointOffset(startX);
+  std::uint32_t codepointStart = shape_item->FindCodepointOffset(startX);
   std::pair<std::uint32_t, double> clusterStart =
-      shapeItem->FindClusterOffset(codepointStart);
+      shape_item->FindClusterOffset(codepointStart);
 
   double finalX = std::get<1>(screenX) - captionX;
-  std::uint32_t codepointFinal = shapeItem->FindCodepointOffset(finalX);
+  std::uint32_t codepointFinal = shape_item->FindCodepointOffset(finalX);
   std::pair<std::uint32_t, double> clusterFinal =
-      shapeItem->FindClusterOffset(codepointFinal);
+      shape_item->FindClusterOffset(codepointFinal);
 
   auto [measureL, measureR, measureT, measureB] =
-      shapeItem->MeasureText(clusterStart, clusterFinal, true);
+      shape_item->MeasureText(clusterStart, clusterFinal, true);
   double measureW = measureR - measureL;
   double measureH = measureB - measureT;
 
@@ -1666,9 +1664,9 @@ void SelectionEventHandler::HandleMouseButtonLUp(
     static constexpr double PADDING_X = 1;
     static constexpr double PADDING_Y = 4;
     auto &[selectionX, selectionY, selectionW, selectionH] = *selection;
-    selectionX = shapeItem->translate_x + measureL - PADDING_X;
-    selectionY = shapeItem->translate_y + shapeItem->GetMeasuredH() + measureT -
-                 PADDING_Y;
+    selectionX = shape_item->translate_x + measureL - PADDING_X;
+    selectionY = shape_item->translate_y + shape_item->GetMeasuredH() +
+                 measureT - PADDING_Y;
     selectionW = measureW + PADDING_X * 2;
     selectionH = measureH + PADDING_Y * 2;
   }
@@ -1681,9 +1679,8 @@ void SelectionEventHandler::HandleMouseMotion(const SDL_MouseMotionEvent &event)
 {
   if (not drag_state.has_value())
     return;
-  const GlyphShapeItem *shapeItem =
-      app->shape_items[drag_state->shape_item_idx];
-  auto [captionX, captionY, captionW, captionH] = shapeItem->GetBoundingBox();
+  auto [captionX, captionY, captionW, captionH] =
+      std::shared_ptr{drag_state->attached_shape_item}->GetBoundingBox();
   float captionMin = static_cast<float>(captionX);
   float captionMax = static_cast<float>(captionX + captionW);
   std::get<1>(drag_state->mouse_segment) =
@@ -1710,17 +1707,22 @@ SDL_AppResult AppState::HandleEvent(SDL_Event *event) noexcept
     return SDL_APP_CONTINUE;
 
   case SDL_EVENT_WINDOW_RESIZED:
-    caption_one.translate_x = 0.5 * static_cast<double>(event->window.data1) -
-                              caption_one.GetMeasuredW() * 0.5;
-    caption_one.translate_y =
+  {
+    std::shared_ptr<GlyphShapeItem> caption_one{caption_one_weak};
+    caption_one->translate_x = 0.5 * static_cast<double>(event->window.data1) -
+                               caption_one->GetMeasuredW() * 0.5;
+    caption_one->translate_y =
         5.0 / 12.0 * static_cast<double>(event->window.data2) -
-        caption_one.GetMeasuredH() * 0.5;
-    caption_two.translate_x = 0.5 * static_cast<double>(event->window.data1) -
-                              caption_two.GetMeasuredW() * 0.5;
-    caption_two.translate_y =
+        caption_one->GetMeasuredH() * 0.5;
+
+    std::shared_ptr<GlyphShapeItem> caption_two{caption_two_weak};
+    caption_two->translate_x = 0.5 * static_cast<double>(event->window.data1) -
+                               caption_two->GetMeasuredW() * 0.5;
+    caption_two->translate_y =
         7.0 / 12.0 * static_cast<double>(event->window.data2) -
-        caption_two.GetMeasuredH() * 0.5;
+        caption_two->GetMeasuredH() * 0.5;
     return SDL_APP_CONTINUE;
+  }
 
   case SDL_EVENT_QUIT:
     return SDL_APP_SUCCESS;
@@ -2253,22 +2255,36 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
     AppState *app = new AppState{};
     *appstate = app;
     app->Instantiate(globalFTLibrary);
-    bool atlasInserted{};
-    for (GlyphShapeItem *shapeItem : app->shape_items)
-      atlasInserted |= shapeItem->ReshapeText();
-    if (atlasInserted)
-      app->PackAtlas();
-    for (GlyphShapeItem *shapeItem : app->shape_items)
-      shapeItem->ReflowText();
+
+    std::shared_ptr<GlyphShapeItem> caption_one =
+        std::make_shared<GlyphShapeItem>(app);
+    caption_one->shape_str = "Hello figure kerning Text";
+    caption_one->ReshapeText();
+    app->shape_items.push_back(caption_one);
+    app->caption_one_weak = caption_one;
+
+    std::shared_ptr<GlyphShapeItem> caption_two =
+        std::make_shared<GlyphShapeItem>(app);
+    caption_two->shape_str = "The quick brown fox jumps over the lazy dog.";
+    caption_two->ReshapeText();
+    app->shape_items.push_back(caption_two);
+    app->caption_two_weak = caption_two;
+
+    app->PackAtlas();
+
+    for (const std::shared_ptr<GlyphShapeItem> &shape_item : app->shape_items)
+      shape_item->ReflowText();
+
     auto [windowW, windowH] = GetWindowSizeInPixels(app->main_window.get());
-    app->caption_one.translate_x = 0.5 * static_cast<double>(windowW) -
-                                   app->caption_one.GetMeasuredW() * 0.5;
-    app->caption_one.translate_y = 5.0 / 12.0 * static_cast<double>(windowH) -
-                                   app->caption_one.GetMeasuredH() * 0.5;
-    app->caption_two.translate_x = 0.5 * static_cast<double>(windowW) -
-                                   app->caption_two.GetMeasuredW() * 0.5;
-    app->caption_two.translate_y = 7.0 / 12.0 * static_cast<double>(windowH) -
-                                   app->caption_two.GetMeasuredH() * 0.5;
+    caption_one->translate_x =
+        0.5 * static_cast<double>(windowW) - caption_one->GetMeasuredW() * 0.5;
+    caption_one->translate_y = 5.0 / 12.0 * static_cast<double>(windowH) -
+                               caption_one->GetMeasuredH() * 0.5;
+    caption_two->translate_x =
+        0.5 * static_cast<double>(windowW) - caption_two->GetMeasuredW() * 0.5;
+    caption_two->translate_y = 7.0 / 12.0 * static_cast<double>(windowH) -
+                               caption_two->GetMeasuredH() * 0.5;
+
     return SDL_APP_CONTINUE;
   }
   catch (const std::runtime_error &e)
