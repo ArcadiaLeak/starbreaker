@@ -994,7 +994,7 @@ struct GPURenderSequencer
 
 struct SelectionDragState
 {
-  std::uint32_t selection_idx;
+  std::weak_ptr<std::array<double, 4>> attached_selection;
   std::weak_ptr<GlyphShapeItem> attached_shape_item;
   std::array<double, 2> mouse_segment;
 };
@@ -1004,7 +1004,6 @@ struct SelectionEventHandler
   AppState *app;
   std::optional<SelectionDragState> drag_state;
 
-  std::uint32_t FindUnoccupiedSlot();
   void CopyDragState();
 
   void HandleMouseButtonLDown(const SDL_MouseButtonEvent &event);
@@ -1144,8 +1143,8 @@ struct AppState
   double haitch_height = 0;
 
   SelectionEventHandler selection_handler{this};
-  std::vector<std::optional<std::array<double, 4>>> selection_slots;
-  bool selection_areas_flag = false;
+  std::vector<std::shared_ptr<std::array<double, 4>>> selection_areas;
+  bool selection_areas_modified = false;
 
   UniqueGPUSampler sampler;
   UniqueGPUGraphicsPipeline swapchain_glyph_pipeline;
@@ -1242,9 +1241,7 @@ void AppState::RecordGPURender(SDL_GPUCommandBuffer *command_buffer)
       &render_sequencer.swapchain_h);
   if (not render_sequencer.swapchain_texture)
     return;
-  auto num_selections =
-      std::ranges::distance(selection_slots | std::views::join);
-  if (num_selections == 0)
+  if (selection_areas.empty())
   {
     render_sequencer.DrawScene(render_sequencer.swapchain_texture,
                                swapchain_glyph_pipeline.get());
@@ -1467,8 +1464,8 @@ void GPURenderSequencer::DrawSelectedAreas()
   SDL_PushGPUFragmentUniformData(command_buffer, 0, &box_uniform,
                                  sizeof(BoxUniform));
 
-  std::uint32_t num_instances = static_cast<std::uint32_t>(
-      std::ranges::distance(app->selection_slots | std::views::join));
+  std::uint32_t num_instances =
+      static_cast<std::uint32_t>(app->selection_areas.size());
   SDL_DrawGPUPrimitives(render_pass.get(), 4, num_instances, 0, 0);
 }
 
@@ -1495,12 +1492,10 @@ SDL_AppResult AppState::Iterate() noexcept
 {
   try
   {
-    auto num_selections =
-        std::ranges::distance(selection_slots | std::views::join);
-    if (selection_areas_flag && num_selections > 0)
+    if (selection_areas_modified && not selection_areas.empty())
     {
       ReflowSelections();
-      selection_areas_flag = false;
+      selection_areas_modified = false;
     }
     transfer_pool.current_block = nullptr;
     EngagedGPUCommandBuffer command_buffer =
@@ -1529,23 +1524,10 @@ std::array<double, 4> GlyphShapeItem::GetBoundingBox() const noexcept
   return bounding_box;
 }
 
-std::uint32_t SelectionEventHandler::FindUnoccupiedSlot()
-{
-  auto CanOccupySlot = [](const std::optional<std::array<double, 4>> &slot)
-  { return not slot.has_value(); };
-  auto selection_it = std::ranges::find_if(app->selection_slots, CanOccupySlot);
-  if (selection_it == app->selection_slots.end())
-    selection_it =
-        app->selection_slots.insert(app->selection_slots.end(), std::nullopt);
-  selection_it->emplace();
-  return static_cast<std::uint32_t>(
-      std::distance(app->selection_slots.begin(), selection_it));
-}
-
 void SelectionEventHandler::CopyDragState()
 {
-  auto &[selectionX, selectionY, selectionW, selectionH] =
-      *app->selection_slots[drag_state->selection_idx];
+  std::shared_ptr selection_area{drag_state->attached_selection};
+  auto &[selectionX, selectionY, selectionW, selectionH] = *selection_area;
   const auto &[mouseA, mouseB] = drag_state->mouse_segment;
   selectionX = std::min(mouseA, mouseB);
   constexpr double MIN_SELECTION_W = 2.0;
@@ -1554,7 +1536,7 @@ void SelectionEventHandler::CopyDragState()
       std::shared_ptr{drag_state->attached_shape_item}->GetBoundingBox();
   selectionY = captionY;
   selectionH = captionH;
-  app->selection_areas_flag = true;
+  app->selection_areas_modified = true;
 }
 
 bool IsPointInside(const std::array<double, 2> &point,
@@ -1569,19 +1551,25 @@ bool IsPointInside(const std::array<double, 2> &point,
 void SelectionEventHandler::HandleMouseButtonLDown(
     const SDL_MouseButtonEvent &event)
 {
-  for (std::optional<std::array<double, 4>> &selection : app->selection_slots)
-    selection.reset();
-  for (const std::shared_ptr<GlyphShapeItem> &shape_item : app->shape_items)
-    if (IsPointInside({event.x, event.y}, shape_item->GetBoundingBox()))
-    {
-      drag_state.emplace();
-      drag_state->attached_shape_item = shape_item;
-      drag_state->selection_idx = FindUnoccupiedSlot();
-      std::get<0>(drag_state->mouse_segment) = event.x;
-      std::get<1>(drag_state->mouse_segment) = event.x;
-      CopyDragState();
-      break;
-    }
+  app->selection_areas.clear();
+
+  auto find_predicate =
+      [&event](const std::shared_ptr<GlyphShapeItem> &shape_item)
+  { return IsPointInside({event.x, event.y}, shape_item->GetBoundingBox()); };
+  auto shape_item_it = std::ranges::find_if(app->shape_items, find_predicate);
+
+  if (shape_item_it == app->shape_items.end())
+    return;
+  std::shared_ptr<std::array<double, 4>> selection_area =
+      std::make_shared<std::array<double, 4>>();
+  app->selection_areas.push_back(selection_area);
+
+  drag_state.emplace();
+  drag_state->attached_shape_item = *shape_item_it;
+  drag_state->attached_selection = selection_area;
+  std::get<0>(drag_state->mouse_segment) = event.x;
+  std::get<1>(drag_state->mouse_segment) = event.x;
+  CopyDragState();
 }
 
 std::uint32_t GlyphShapeItem::FindCodepointOffset(double screenX) const
@@ -1655,15 +1643,20 @@ void SelectionEventHandler::HandleMouseButtonLUp(
   double measureW = measureR - measureL;
   double measureH = measureB - measureT;
 
-  std::optional<std::array<double, 4>> &selection =
-      app->selection_slots[drag_state->selection_idx];
+  std::shared_ptr<std::array<double, 4>> selection_area{
+      drag_state->attached_selection};
   if (measureL == measureR)
-    selection.reset();
+  {
+    auto erase_predicate =
+        [&selection_area](const std::shared_ptr<std::array<double, 4>> s)
+    { return s == selection_area; };
+    std::erase_if(app->selection_areas, erase_predicate);
+  }
   else
   {
     static constexpr double PADDING_X = 1;
     static constexpr double PADDING_Y = 4;
-    auto &[selectionX, selectionY, selectionW, selectionH] = *selection;
+    auto &[selectionX, selectionY, selectionW, selectionH] = *selection_area;
     selectionX = shape_item->translate_x + measureL - PADDING_X;
     selectionY = shape_item->translate_y + shape_item->GetMeasuredH() +
                  measureT - PADDING_Y;
@@ -1671,7 +1664,7 @@ void SelectionEventHandler::HandleMouseButtonLUp(
     selectionH = measureH + PADDING_Y * 2;
   }
 
-  app->selection_areas_flag = true;
+  app->selection_areas_modified = true;
   drag_state.reset();
 }
 
@@ -2195,8 +2188,8 @@ void CopypassTaskVisitor::operator()(CopySelectionAreas task) const
 
 void AppState::ReflowSelections()
 {
-  std::uint32_t num_selections = static_cast<std::uint32_t>(
-      std::ranges::distance(selection_slots | std::views::join));
+  std::uint32_t num_selections =
+      static_cast<std::uint32_t>(selection_areas.size());
   VerifySelectionBuffersCapacity(num_selections);
   WriteSelectionAreasForTransfer();
   CopySelectionAreas copypass_task{};
@@ -2222,11 +2215,10 @@ void AppState::WriteSelectionAreasForTransfer()
 {
   RectInstance *selection_transfer = static_cast<RectInstance *>(
       transfer_pool.Allocate(gpu_device.get(), selection_rects_bytesize));
-  auto selectionAreas =
-      selection_slots | std::views::join | std::views::enumerate;
-  for (const auto &[idx, selectionArea] : selectionAreas)
+  for (const std::shared_ptr<std::array<double, 4>> &selection_area :
+       selection_areas)
   {
-    auto [rectX, rectY, rectW, rectH] = selectionArea;
+    auto [rectX, rectY, rectW, rectH] = *selection_area;
     RectInstance rect_instance{};
     rect_instance.rect_position[0] = static_cast<float>(rectX);
     rect_instance.rect_position[1] = -1.0f * static_cast<float>(rectY + rectH);
@@ -2234,7 +2226,10 @@ void AppState::WriteSelectionAreasForTransfer()
     rect_instance.rect_size[1] = static_cast<float>(rectH);
     rect_instance.uv_rect[2] = 1.0f;
     rect_instance.uv_rect[3] = 1.0f;
-    std::memcpy(selection_transfer + idx, &rect_instance, sizeof(RectInstance));
+    auto selection_idx =
+        std::ranges::distance(selection_areas.data(), &selection_area);
+    std::memcpy(selection_transfer + selection_idx, &rect_instance,
+                sizeof(RectInstance));
   }
 }
 
