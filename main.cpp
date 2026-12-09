@@ -994,8 +994,7 @@ struct GPURenderSequencer
 
 struct SelectionDragState
 {
-  std::weak_ptr<std::array<double, 4>> attached_selection;
-  std::weak_ptr<GlyphShapeItem> attached_shape_item;
+  std::array<double, 4> staging_selection;
   std::array<double, 2> vert_segment;
   std::array<double, 2> horz_segment;
 };
@@ -1144,7 +1143,7 @@ struct AppState
   double haitch_height = 0;
 
   SelectionEventHandler selection_handler{this};
-  std::vector<std::shared_ptr<std::array<double, 4>>> selection_areas;
+  std::vector<std::array<double, 4>> selection_areas;
   bool selection_areas_modified = false;
 
   std::array<double, 4> marquee_rect{300.0, 0.0, 200.0, 200.0};
@@ -1533,60 +1532,20 @@ std::array<double, 4> GlyphShapeItem::GetBoundingBox() const noexcept
 
 void SelectionEventHandler::CopyDragState()
 {
-  auto [captionX, captionY, captionW, captionH] =
-      std::shared_ptr{drag_state->attached_shape_item}->GetBoundingBox();
-
-  std::shared_ptr selection_area{drag_state->attached_selection};
-  auto &[selectionX, selectionY, selectionW, selectionH] = *selection_area;
-
-  double horz_a = std::ranges::min(drag_state->horz_segment);
-  double horz_b = std::ranges::max(drag_state->horz_segment);
-  selectionX = std::max(horz_a, captionX);
-
-  constexpr double MIN_SELECTION_W = 2.0;
-  selectionW = std::min(std::max(horz_b - selectionX, MIN_SELECTION_W),
-                        captionW - selectionX + captionX);
-
-  selectionY = captionY;
-  selectionH = captionH;
-  app->selection_areas_modified = true;
-
-  double vert_a = std::ranges::min(drag_state->vert_segment);
-  double vert_b = std::ranges::max(drag_state->vert_segment);
+  double horz_a = std::ranges::min(drag_state->horz_segment),
+         horz_b = std::ranges::max(drag_state->horz_segment),
+         vert_a = std::ranges::min(drag_state->vert_segment),
+         vert_b = std::ranges::max(drag_state->vert_segment);
   std::get<0>(app->marquee_rect) = horz_a;
   std::get<1>(app->marquee_rect) = vert_a;
   std::get<2>(app->marquee_rect) = horz_b - horz_a;
   std::get<3>(app->marquee_rect) = vert_b - vert_a;
 }
 
-bool IsPointInside(const std::array<double, 2> &point,
-                   const std::array<double, 4> &rectangle)
-{
-  const auto &[pointX, pointY] = point;
-  const auto &[rectangleX, rectangleY, rectangleW, rectangleH] = rectangle;
-  return (pointX >= rectangleX) && (pointX <= rectangleX + rectangleW) &&
-         (pointY >= rectangleY) && (pointY <= rectangleY + rectangleH);
-}
-
 void SelectionEventHandler::HandleMouseButtonLDown(
     const SDL_MouseButtonEvent &event)
 {
-  app->selection_areas.clear();
-
-  auto find_predicate =
-      [&event](const std::shared_ptr<GlyphShapeItem> &shape_item)
-  { return IsPointInside({event.x, event.y}, shape_item->GetBoundingBox()); };
-  auto shape_item_it = std::ranges::find_if(app->shape_items, find_predicate);
-
-  if (shape_item_it == app->shape_items.end())
-    return;
-  std::shared_ptr<std::array<double, 4>> selection_area =
-      std::make_shared<std::array<double, 4>>();
-  app->selection_areas.push_back(selection_area);
-
   drag_state.emplace();
-  drag_state->attached_shape_item = *shape_item_it;
-  drag_state->attached_selection = selection_area;
   drag_state->horz_segment = {event.x, event.x};
   drag_state->vert_segment = {event.y, event.y};
   CopyDragState();
@@ -1643,48 +1602,6 @@ void SelectionEventHandler::HandleMouseButtonLUp(
 {
   if (not drag_state.has_value())
     return;
-  std::shared_ptr<GlyphShapeItem> shape_item{drag_state->attached_shape_item};
-  auto [captionX, captionY, captionW, captionH] = shape_item->GetBoundingBox();
-  std::array<double, 2> screenX{drag_state->horz_segment};
-  std::ranges::sort(screenX);
-
-  double startX = std::get<0>(screenX) - captionX;
-  std::uint32_t codepointStart = shape_item->FindCodepointOffset(startX);
-  std::pair<std::uint32_t, double> clusterStart =
-      shape_item->FindClusterOffset(codepointStart);
-
-  double finalX = std::get<1>(screenX) - captionX;
-  std::uint32_t codepointFinal = shape_item->FindCodepointOffset(finalX);
-  std::pair<std::uint32_t, double> clusterFinal =
-      shape_item->FindClusterOffset(codepointFinal);
-
-  auto [measureL, measureR, measureT, measureB] =
-      shape_item->MeasureText(clusterStart, clusterFinal, true);
-  double measureW = measureR - measureL;
-  double measureH = measureB - measureT;
-
-  std::shared_ptr<std::array<double, 4>> selection_area{
-      drag_state->attached_selection};
-  if (measureL == measureR)
-  {
-    auto erase_predicate =
-        [&selection_area](const std::shared_ptr<std::array<double, 4>> s)
-    { return s == selection_area; };
-    std::erase_if(app->selection_areas, erase_predicate);
-  }
-  else
-  {
-    static constexpr double PADDING_X = 1;
-    static constexpr double PADDING_Y = 4;
-    auto &[selectionX, selectionY, selectionW, selectionH] = *selection_area;
-    selectionX = shape_item->translate_x + measureL - PADDING_X;
-    selectionY = shape_item->translate_y + shape_item->GetMeasuredH() +
-                 measureT - PADDING_Y;
-    selectionW = measureW + PADDING_X * 2;
-    selectionH = measureH + PADDING_Y * 2;
-  }
-
-  app->selection_areas_modified = true;
   drag_state.reset();
 }
 
@@ -2231,15 +2148,15 @@ void AppState::WriteSelectionAreasForTransfer()
 {
   RectInstance *selection_transfer = static_cast<RectInstance *>(
       transfer_pool.Allocate(gpu_device.get(), selection_rects_bytesize));
-  for (const std::shared_ptr<std::array<double, 4>> &selection_area :
-       selection_areas)
+  for (const std::array<double, 4> &selection_area : selection_areas)
   {
-    auto [rectX, rectY, rectW, rectH] = *selection_area;
+    auto [rect_x, rect_y, rect_w, rect_h] = selection_area;
     RectInstance rect_instance{};
-    rect_instance.rect_position[0] = static_cast<float>(rectX);
-    rect_instance.rect_position[1] = -1.0f * static_cast<float>(rectY + rectH);
-    rect_instance.rect_size[0] = static_cast<float>(rectW);
-    rect_instance.rect_size[1] = static_cast<float>(rectH);
+    rect_instance.rect_position[0] = static_cast<float>(rect_x);
+    rect_instance.rect_position[1] =
+        -1.0f * static_cast<float>(rect_y + rect_h);
+    rect_instance.rect_size[0] = static_cast<float>(rect_w);
+    rect_instance.rect_size[1] = static_cast<float>(rect_h);
     rect_instance.uv_rect[2] = 1.0f;
     rect_instance.uv_rect[3] = 1.0f;
     auto selection_idx =
