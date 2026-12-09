@@ -898,15 +898,6 @@ struct GlyphClusterSection
   std::span<const GlyphGeometry> geometries;
 };
 
-struct GlyphAtlasCopier
-{
-  unsigned char *transfer_begin;
-  const std::array<std::uint32_t, 3> *atlas_position;
-  const FT_Bitmap *bitmap;
-  void CopyBitmap(const GlyphAtlasItem &cacheItem);
-  void CopyBitmapRow(std::uint32_t row);
-};
-
 struct GlyphCaretStep
 {
   double pen_position, pen_advance;
@@ -1695,108 +1686,41 @@ bool GlyphShapeItem::VerifyAtlasCache()
 
 void AppState::PackAtlas()
 {
-  struct AtlasColumnItem
-  {
-    GlyphCacheLabel atlas_label;
-    std::uint32_t atlas_offset;
-  };
-  auto atlasLabelProj = [](const GlyphCacheLabel &atlasLabel)
-  { return AtlasColumnItem{.atlas_label = atlasLabel}; };
-  std::vector<AtlasColumnItem> atlasColumnItems =
-      atlas_cache.keys() | std::views::transform(atlasLabelProj) |
-      std::ranges::to<std::vector<AtlasColumnItem>>();
-  auto atlasGlyphH = [this](const AtlasColumnItem &columnItem)
-  {
-    const GlyphAtlasItem &atlasItem = atlas_cache.at(columnItem.atlas_label);
-    return AsBitmapGlyph(atlasItem.ftglyph.get())->bitmap.rows;
-  };
-  std::ranges::sort(atlasColumnItems, std::ranges::greater{}, atlasGlyphH);
-  std::uint32_t accumulatedX{};
-  for (AtlasColumnItem &columnItem : atlasColumnItems)
-  {
-    FT_BitmapGlyph bitmapGlyph =
-        AsBitmapGlyph(atlas_cache.at(columnItem.atlas_label).ftglyph.get());
-    std::uint32_t bitmapW = bitmapGlyph->bitmap.width;
-    if (bitmapW > ATLAS_SIDE)
-      continue;
-    columnItem.atlas_offset =
-        accumulatedX + bitmapW > ATLAS_SIDE ? 0 : accumulatedX;
-    accumulatedX = columnItem.atlas_offset + bitmapW + ATLAS_PADDING;
-  }
-  struct GlyphAtlasShelf
-  {
-    std::vector<AtlasColumnItem> children;
-    std::uint32_t atlas_offset;
-  };
-  auto shelfPredicate =
-      [](const AtlasColumnItem &viewA, const AtlasColumnItem &viewB)
-  { return viewA.atlas_offset < viewB.atlas_offset; };
-  auto shelfProject = [](auto shelfItems)
-  {
-    GlyphAtlasShelf atlasShelf{};
-    atlasShelf.children = {std::from_range, shelfItems};
-    return atlasShelf;
-  };
-  std::vector<GlyphAtlasShelf> atlasShelves =
-      atlasColumnItems | std::views::chunk_by(shelfPredicate) |
-      std::views::transform(shelfProject) |
-      std::ranges::to<std::vector<GlyphAtlasShelf>>();
-  std::uint32_t accumulatedY{};
-  for (GlyphAtlasShelf &atlasShelf : atlasShelves)
-  {
-    const GlyphAtlasItem &atlasItem =
-        atlas_cache.at(atlasShelf.children.front().atlas_label);
-    std::uint32_t atlasShelfH =
-        AsBitmapGlyph(atlasItem.ftglyph.get())->bitmap.rows;
-    if (atlasShelfH > ATLAS_SIDE)
-      continue;
-    atlasShelf.atlas_offset =
-        accumulatedY + atlasShelfH > ATLAS_SIDE ? 0 : accumulatedY;
-    accumulatedY = atlasShelf.atlas_offset + atlasShelfH + ATLAS_PADDING;
-  }
-  auto pagePredicate =
-      [](const GlyphAtlasShelf &viewA, const GlyphAtlasShelf &viewB)
-  { return viewA.atlas_offset < viewB.atlas_offset; };
-  auto atlasPages = atlasShelves | std::views::chunk_by(pagePredicate) |
-                    std::views::enumerate;
-  for (const auto &[pageIdx, pageShelves] : atlasPages)
-    for (const GlyphAtlasShelf &atlasShelf : pageShelves)
-      for (const AtlasColumnItem &shelfChild : atlasShelf.children)
-      {
-        GlyphAtlasItem &atlasItem = atlas_cache.at(shelfChild.atlas_label);
-        auto &[atlasX, atlasY, atlasPage] = atlasItem.atlas_position;
-        atlasX = shelfChild.atlas_offset;
-        atlasY = atlasShelf.atlas_offset;
-        atlasPage = static_cast<std::uint32_t>(pageIdx);
-      }
-  GlyphAtlasCopier atlasCopier{};
+  auto get_height = [this](const std::shared_ptr<GlyphAtlasItem> &atlas_item)
+  { return AsBitmapGlyph(atlas_item->ftglyph.get())->bitmap.rows; };
+  std::ranges::sort(atlas_cache, {}, get_height);
+
   constexpr std::uint32_t ATLAS_TEXTURE_SIZE = ATLAS_SIDE * ATLAS_SIDE;
-  atlasCopier.transfer_begin = static_cast<unsigned char *>(
+  unsigned char *transfer_buffer = static_cast<unsigned char *>(
       transfer_pool.Allocate(gpu_device.get(), ATLAS_TEXTURE_SIZE));
-  std::memset(atlasCopier.transfer_begin, 0, ATLAS_TEXTURE_SIZE);
-  for (const auto &[cacheLabel, cacheItem] : atlas_cache)
-    atlasCopier.CopyBitmap(cacheItem);
+  std::memset(transfer_buffer, 0, ATLAS_TEXTURE_SIZE);
+
+  auto atlas_cache_proj = [](const std::shared_ptr<GlyphAtlasItem> &atlas_item)
+  {
+    const FT_Bitmap *bitmap = &AsBitmapGlyph(atlas_item->ftglyph.get())->bitmap;
+    return std::views::repeat(std::cref(atlas_item), bitmap->rows) |
+           std::views::enumerate;
+  };
+  auto glyph_rows =
+      atlas_cache | std::views::transform(atlas_cache_proj) | std::views::join;
+  for (const auto &[atlas_row, atlas_item] : glyph_rows)
+  {
+    const FT_Bitmap *bitmap =
+        &AsBitmapGlyph(atlas_item.get()->ftglyph.get())->bitmap;
+    const auto &[atlas_x, atlas_y, atlas_page] =
+        atlas_item.get()->atlas_position;
+    unsigned char *source =
+        bitmap->buffer + static_cast<std::uint32_t>(atlas_row) * bitmap->pitch;
+    std::uint32_t shelf_row = atlas_y + static_cast<std::uint32_t>(atlas_row);
+    std::uint32_t glyph_row = shelf_row * AppState::ATLAS_SIDE + atlas_x;
+    std::memcpy(transfer_buffer + glyph_row, source, bitmap->width);
+  }
+
   CopyGlyphAtlas copypass_task{transfer_pool.GetTransferBufferLocation()};
   copypass_task.transfer_source.offset -= ATLAS_TEXTURE_SIZE;
   copypass_tasks.push_back(copypass_task);
-}
 
-void GlyphAtlasCopier::CopyBitmap(const GlyphAtlasItem &cacheItem)
-{
-  atlas_position = &cacheItem.atlas_position;
-  bitmap = &AsBitmapGlyph(cacheItem.ftglyph.get())->bitmap;
-  for (std::uint32_t row = 0; row < bitmap->rows; ++row)
-    CopyBitmapRow(row);
-}
-
-void GlyphAtlasCopier::CopyBitmapRow(std::uint32_t row)
-{
-  const auto &[atlasX, atlasY, atlasPage] = *atlas_position;
-  unsigned char *source = bitmap->buffer + row * bitmap->pitch;
-  std::uint32_t atlasVertOffset = atlasY + row;
-  std::uint32_t atlasFullOffset =
-      atlasVertOffset * AppState::ATLAS_SIDE + atlasX;
-  std::memcpy(transfer_begin + atlasFullOffset, source, bitmap->width);
+  std::ranges::sort(atlas_cache, {}, &GlyphAtlasItem::cache_label);
 }
 
 void GlyphShapeItem::CreateRectInstancesBuffer()
