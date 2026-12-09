@@ -4,7 +4,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <flat_map>
 #include <format>
 #include <generator>
 #include <ranges>
@@ -1708,30 +1707,26 @@ void GlyphBitmapToAtlas(const std::shared_ptr<GlyphAtlasItem> &atlas_item,
 
 void AppState::PackAtlas()
 {
-  std::uint32_t current_x{}, current_y{}, current_page{}, shelf_h{};
+  std::uint32_t accum_x{}, accum_shelf{}, accum_page{};
   for (const std::shared_ptr<GlyphAtlasItem> &atlas_item : atlas_cache)
   {
     const FT_Bitmap &bitmap = AsBitmapGlyph(atlas_item->ftglyph.get())->bitmap;
     if (bitmap.width > ATLAS_SIDE || bitmap.rows > ATLAS_SIDE)
       throw std::runtime_error{"Atlas packing failed: glyph too large!"};
-    if (current_x + bitmap.width <= ATLAS_SIDE)
+    auto &[atlas_x, atlas_shelf, atlas_page] = atlas_item->atlas_position;
+    if (atlas_x + bitmap.width > ATLAS_SIDE)
     {
-      current_x += bitmap.width + ATLAS_PADDING;
-      shelf_h = std::max(shelf_h, bitmap.rows);
-    }
-    else if (current_y + shelf_h <= ATLAS_SIDE)
-    {
-      current_y += shelf_h + ATLAS_PADDING;
-      shelf_h = bitmap.rows, current_x = 0;
+      atlas_x = accum_x;
+      atlas_shelf = accum_shelf;
     }
     else
     {
-      ++current_page, shelf_h = bitmap.rows;
-      current_x = 0, current_y = 0;
+      atlas_x = 0;
+      atlas_shelf = accum_shelf + 1;
     }
-    atlas_item->atlas_position = {current_x, current_y, current_page};
+    accum_x = atlas_x + bitmap.width + ATLAS_PADDING;
+    accum_shelf = atlas_shelf;
   }
-
   constexpr std::uint32_t ATLAS_TEXTURE_SIZE = ATLAS_SIDE * ATLAS_SIDE;
   unsigned char *transfer_buffer = static_cast<unsigned char *>(
       transfer_pool.Allocate(gpu_device.get(), ATLAS_TEXTURE_SIZE));
@@ -1741,8 +1736,6 @@ void AppState::PackAtlas()
   CopyGlyphAtlas copypass_task{transfer_pool.GetTransferBufferLocation()};
   copypass_task.transfer_source.offset -= ATLAS_TEXTURE_SIZE;
   copypass_tasks.push_back(copypass_task);
-
-  std::ranges::sort(atlas_cache, {}, &GlyphAtlasItem::cache_label);
 }
 
 void GlyphShapeItem::CreateRectInstancesBuffer()
