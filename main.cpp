@@ -1674,48 +1674,70 @@ bool GlyphShapeItem::VerifyAtlasCache()
     if (bitmap.width == 0 || bitmap.rows == 0)
       continue;
     FT_Face ftface = hb_ft_font_get_ft_face(app->harfbuzz_font.get());
-    GlyphAtlasItem &atlas_item = **std::ranges::lower_bound(
+
+    std::shared_ptr<GlyphAtlasItem> atlas_item =
+        std::make_shared<GlyphAtlasItem>();
+    atlas_item->cache_label = atlas_label;
+    atlas_item->lsb_delta =
+        static_cast<double>(ftface->glyph->lsb_delta) / 64.0;
+    atlas_item->rsb_delta =
+        static_cast<double>(ftface->glyph->rsb_delta) / 64.0;
+    atlas_item->ftglyph = std::move(ftglyph);
+
+    auto atlas_item_before = std::ranges::lower_bound(
         app->atlas_cache, atlas_label, {}, &GlyphAtlasItem::cache_label);
-    atlas_item.lsb_delta = static_cast<double>(ftface->glyph->lsb_delta) / 64.0;
-    atlas_item.rsb_delta = static_cast<double>(ftface->glyph->rsb_delta) / 64.0;
-    atlas_item.ftglyph = std::move(ftglyph);
+    app->atlas_cache.insert(atlas_item_before, atlas_item);
     ever_inserted = true;
   }
   return ever_inserted;
 }
 
+void GlyphBitmapToAtlas(const std::shared_ptr<GlyphAtlasItem> &atlas_item,
+                        unsigned char *transfer_buffer)
+{
+  const FT_Bitmap &bitmap = AsBitmapGlyph(atlas_item->ftglyph.get())->bitmap;
+  for (std::uint32_t atlas_row = 0; atlas_row < bitmap.rows; ++atlas_row)
+  {
+    const auto &[atlas_x, atlas_y, atlas_page] = atlas_item->atlas_position;
+    std::uint32_t shelf_row = atlas_y + static_cast<std::uint32_t>(atlas_row);
+    std::uint32_t glyph_row = shelf_row * AppState::ATLAS_SIDE + atlas_x;
+    std::memcpy(transfer_buffer + glyph_row,
+                bitmap.buffer + atlas_row * bitmap.pitch, bitmap.width);
+  }
+}
+
 void AppState::PackAtlas()
 {
-  auto get_height = [this](const std::shared_ptr<GlyphAtlasItem> &atlas_item)
-  { return AsBitmapGlyph(atlas_item->ftglyph.get())->bitmap.rows; };
-  std::ranges::sort(atlas_cache, {}, get_height);
+  std::uint32_t current_x{}, current_y{}, current_page{}, shelf_h{};
+  for (const std::shared_ptr<GlyphAtlasItem> &atlas_item : atlas_cache)
+  {
+    const FT_Bitmap &bitmap = AsBitmapGlyph(atlas_item->ftglyph.get())->bitmap;
+    if (bitmap.width > ATLAS_SIDE || bitmap.rows > ATLAS_SIDE)
+      throw std::runtime_error{"Atlas packing failed: glyph too large!"};
+    if (current_x + bitmap.width <= ATLAS_SIDE)
+    {
+      current_x += bitmap.width + ATLAS_PADDING;
+      shelf_h = std::max(shelf_h, bitmap.rows);
+    }
+    else if (current_y + shelf_h <= ATLAS_SIDE)
+    {
+      current_y += shelf_h + ATLAS_PADDING;
+      shelf_h = bitmap.rows, current_x = 0;
+    }
+    else
+    {
+      ++current_page, shelf_h = bitmap.rows;
+      current_x = 0, current_y = 0;
+    }
+    atlas_item->atlas_position = {current_x, current_y, current_page};
+  }
 
   constexpr std::uint32_t ATLAS_TEXTURE_SIZE = ATLAS_SIDE * ATLAS_SIDE;
   unsigned char *transfer_buffer = static_cast<unsigned char *>(
       transfer_pool.Allocate(gpu_device.get(), ATLAS_TEXTURE_SIZE));
   std::memset(transfer_buffer, 0, ATLAS_TEXTURE_SIZE);
-
-  auto atlas_cache_proj = [](const std::shared_ptr<GlyphAtlasItem> &atlas_item)
-  {
-    const FT_Bitmap *bitmap = &AsBitmapGlyph(atlas_item->ftglyph.get())->bitmap;
-    return std::views::repeat(std::cref(atlas_item), bitmap->rows) |
-           std::views::enumerate;
-  };
-  auto glyph_rows =
-      atlas_cache | std::views::transform(atlas_cache_proj) | std::views::join;
-  for (const auto &[atlas_row, atlas_item] : glyph_rows)
-  {
-    const FT_Bitmap *bitmap =
-        &AsBitmapGlyph(atlas_item.get()->ftglyph.get())->bitmap;
-    const auto &[atlas_x, atlas_y, atlas_page] =
-        atlas_item.get()->atlas_position;
-    unsigned char *source =
-        bitmap->buffer + static_cast<std::uint32_t>(atlas_row) * bitmap->pitch;
-    std::uint32_t shelf_row = atlas_y + static_cast<std::uint32_t>(atlas_row);
-    std::uint32_t glyph_row = shelf_row * AppState::ATLAS_SIDE + atlas_x;
-    std::memcpy(transfer_buffer + glyph_row, source, bitmap->width);
-  }
-
+  for (const std::shared_ptr<GlyphAtlasItem> &atlas_item : atlas_cache)
+    GlyphBitmapToAtlas(atlas_item, transfer_buffer);
   CopyGlyphAtlas copypass_task{transfer_pool.GetTransferBufferLocation()};
   copypass_task.transfer_source.offset -= ATLAS_TEXTURE_SIZE;
   copypass_tasks.push_back(copypass_task);
