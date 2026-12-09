@@ -868,19 +868,24 @@ uTextLoop:
   goto uTextLoop;
 }
 
+struct GlyphCacheLabel
+{
+  hb_codepoint_t glyphid;
+  int subpixel_phase;
+  auto operator<=>(const GlyphCacheLabel &) const = default;
+};
+
 struct GlyphAtlasItem
 {
+  GlyphCacheLabel cache_label;
   UniqueFreetypeGlyph ftglyph;
   std::array<std::uint32_t, 3> atlas_position;
   double lsb_delta, rsb_delta;
 };
 
-using GlyphAtlasLabel = std::pair<hb_codepoint_t, int>;
-using GlyphAtlasCache = std::flat_map<GlyphAtlasLabel, GlyphAtlasItem>;
-
 struct GlyphGeometry
 {
-  std::optional<GlyphAtlasLabel> atlas_label;
+  std::weak_ptr<GlyphAtlasItem> atlas_item;
   double w, h;
   std::array<double, 4> bbox;
   std::array<double, 4> uv;
@@ -1127,7 +1132,7 @@ struct AppState
   static constexpr std::uint32_t ATLAS_SIDE = 1024;
   static constexpr std::uint32_t ATLAS_PADDING = 1;
   UniqueGPUTexture atlas_texture;
-  GlyphAtlasCache atlas_cache;
+  std::vector<std::shared_ptr<GlyphAtlasItem>> atlas_cache;
 
   std::weak_ptr<GlyphShapeItem> caption_one_weak;
   std::weak_ptr<GlyphShapeItem> caption_two_weak;
@@ -1660,40 +1665,42 @@ SDL_AppResult AppState::HandleEvent(SDL_Event *event) noexcept
 
 bool GlyphShapeItem::VerifyAtlasCache()
 {
-  std::span<hb_glyph_info_t> glyphInfos{
+  std::span<hb_glyph_info_t> glyph_infos{
       hb_buffer_get_glyph_infos(harfbuzz_buffer.get(), nullptr),
       hb_buffer_get_length(harfbuzz_buffer.get())};
-  bool everInserted{};
-  for (const auto &[step, glyphInfo] : std::views::zip(glyph_steps, glyphInfos))
+  bool ever_inserted{};
+  for (const auto &[step, glyph_info] :
+       std::views::zip(glyph_steps, glyph_infos))
   {
-    const GlyphAtlasLabel cacheLabel{glyphInfo.codepoint, step.subpixel_phase};
-    if (app->atlas_cache.contains(cacheLabel))
+    const GlyphCacheLabel atlas_label{glyph_info.codepoint,
+                                      step.subpixel_phase};
+    if (std::ranges::binary_search(app->atlas_cache, atlas_label, {},
+                                   &GlyphAtlasItem::cache_label))
       continue;
     UniqueFreetypeGlyph ftglyph =
-        app->GetFtGlyph(glyphInfo.codepoint, step.subpixel_phase);
+        app->GetFtGlyph(glyph_info.codepoint, step.subpixel_phase);
     const FT_Bitmap &bitmap = AsBitmapGlyph(ftglyph.get())->bitmap;
     if (bitmap.width == 0 || bitmap.rows == 0)
       continue;
-    FT_Face freetypeFace = hb_ft_font_get_ft_face(app->harfbuzz_font.get());
-    GlyphAtlasItem &atlasItem = app->atlas_cache[cacheLabel];
-    atlasItem.lsb_delta =
-        static_cast<double>(freetypeFace->glyph->lsb_delta) / 64.0;
-    atlasItem.rsb_delta =
-        static_cast<double>(freetypeFace->glyph->rsb_delta) / 64.0;
-    atlasItem.ftglyph = std::move(ftglyph);
-    everInserted = true;
+    FT_Face ftface = hb_ft_font_get_ft_face(app->harfbuzz_font.get());
+    GlyphAtlasItem &atlas_item = **std::ranges::lower_bound(
+        app->atlas_cache, atlas_label, {}, &GlyphAtlasItem::cache_label);
+    atlas_item.lsb_delta = static_cast<double>(ftface->glyph->lsb_delta) / 64.0;
+    atlas_item.rsb_delta = static_cast<double>(ftface->glyph->rsb_delta) / 64.0;
+    atlas_item.ftglyph = std::move(ftglyph);
+    ever_inserted = true;
   }
-  return everInserted;
+  return ever_inserted;
 }
 
 void AppState::PackAtlas()
 {
   struct AtlasColumnItem
   {
-    GlyphAtlasLabel atlas_label;
+    GlyphCacheLabel atlas_label;
     std::uint32_t atlas_offset;
   };
-  auto atlasLabelProj = [](const GlyphAtlasLabel &atlasLabel)
+  auto atlasLabelProj = [](const GlyphCacheLabel &atlasLabel)
   { return AtlasColumnItem{.atlas_label = atlasLabel}; };
   std::vector<AtlasColumnItem> atlasColumnItems =
       atlas_cache.keys() | std::views::transform(atlasLabelProj) |
@@ -1813,7 +1820,7 @@ void GlyphShapeItem::TransferRectInstances()
   unsigned int buffer_idx{};
   for (const GlyphGeometry &geometry : glyph_geometries)
   {
-    if (not geometry.atlas_label)
+    if (not geometry.atlas_item.lock())
       continue;
     RectInstance rect_instance{};
     rect_instance.rect_position[0] =
@@ -1867,15 +1874,14 @@ GlyphShapeItem::MeasureText(std::pair<std::uint32_t, double> start,
   {
     std::uint32_t clusterIdx =
         clusterStart + static_cast<std::uint32_t>(enumerationIdx);
-    auto geometriesFirst = clusterSection.geometries.cbegin();
-    auto geometriesFinal = clusterSection.geometries.crbegin();
-    double clusterL = std::get<0>(geometriesFirst->bbox);
-    double clusterR = std::get<0>(geometriesFinal->bbox) + geometriesFinal->w;
-    if (geometriesFirst->atlas_label.has_value())
+    auto first_geometry = clusterSection.geometries.cbegin();
+    auto final_geometry = clusterSection.geometries.crbegin();
+    double clusterL = std::get<0>(first_geometry->bbox);
+    double clusterR = std::get<0>(final_geometry->bbox) + final_geometry->w;
+    if (first_geometry->atlas_item.lock())
     {
-      const GlyphAtlasItem &atlasItem =
-          app->atlas_cache.at(*geometriesFirst->atlas_label);
-      FT_BitmapGlyph bitmapGlyph = AsBitmapGlyph(atlasItem.ftglyph.get());
+      FT_BitmapGlyph bitmapGlyph =
+          AsBitmapGlyph(first_geometry->atlas_item.lock()->ftglyph.get());
       clusterL -= std::max(static_cast<double>(bitmapGlyph->left), 0.0);
     }
     std::ranges::transform_view geometriesTop{
@@ -1928,17 +1934,20 @@ std::generator<GlyphCaretStep> GlyphShapeItem::EmitGlyphSteps()
 
 void GlyphShapeItem::PopulateGlyphGeometries()
 {
-  std::span<const hb_glyph_info_t> glyphInfos{
+  std::span<const hb_glyph_info_t> glyph_infos{
       hb_buffer_get_glyph_infos(harfbuzz_buffer.get(), nullptr),
       hb_buffer_get_length(harfbuzz_buffer.get())};
-  for (const auto &[step, glyphInfo] : std::views::zip(glyph_steps, glyphInfos))
+  for (const auto &[step, glyph_info] :
+       std::views::zip(glyph_steps, glyph_infos))
   {
-    const GlyphAtlasLabel atlasLabel{glyphInfo.codepoint, step.subpixel_phase};
-    if (not app->atlas_cache.contains(atlasLabel))
+    const GlyphCacheLabel atlas_label{glyph_info.codepoint,
+                                      step.subpixel_phase};
+    if (not std::ranges::binary_search(app->atlas_cache, atlas_label, {},
+                                       &GlyphAtlasItem::cache_label))
     {
       GlyphGeometry geometry{};
       bool behind = glyph_geometries.size() > 0 &&
-                    glyph_geometries.back().atlas_label.has_value();
+                    glyph_geometries.back().atlas_item.lock();
       geometry.w = step.pen_advance;
       geometry.h = behind ? glyph_geometries.back().h : app->haitch_height;
 
@@ -1949,30 +1958,31 @@ void GlyphShapeItem::PopulateGlyphGeometries()
       glyph_geometries.push_back(geometry);
       continue;
     }
+    const std::shared_ptr<GlyphAtlasItem> &atlas_item =
+        *std::ranges::lower_bound(app->atlas_cache, atlas_label, {},
+                                  &GlyphAtlasItem::cache_label);
     GlyphGeometry &geometry = glyph_geometries.emplace_back();
-    geometry.atlas_label = atlasLabel;
+    geometry.atlas_item = atlas_item;
 
-    FT_BitmapGlyph bitmapGlyph =
-        AsBitmapGlyph(app->atlas_cache.at(atlasLabel).ftglyph.get());
-    geometry.w = static_cast<double>(bitmapGlyph->bitmap.width);
-    geometry.h = static_cast<double>(bitmapGlyph->bitmap.rows);
+    FT_BitmapGlyph bitmap_glyph = AsBitmapGlyph(atlas_item->ftglyph.get());
+    geometry.w = static_cast<double>(bitmap_glyph->bitmap.width);
+    geometry.h = static_cast<double>(bitmap_glyph->bitmap.rows);
 
-    std::get<0>(geometry.bbox) =
-        std::trunc(step.horz_position) + static_cast<double>(bitmapGlyph->left);
+    std::get<0>(geometry.bbox) = std::trunc(step.horz_position) +
+                                 static_cast<double>(bitmap_glyph->left);
     std::get<1>(geometry.bbox) = step.pen_advance + std::get<0>(geometry.bbox);
     std::get<2>(geometry.bbox) =
-        step.vert_offset - static_cast<double>(bitmapGlyph->top);
+        step.vert_offset - static_cast<double>(bitmap_glyph->top);
     std::get<3>(geometry.bbox) = std::get<2>(geometry.bbox) + geometry.h;
 
-    const auto &[atlasX, atlasY, atlasPage] =
-        app->atlas_cache.at(atlasLabel).atlas_position;
+    const auto &[atlas_x, atlas_y, atlas_page] = atlas_item->atlas_position;
     constexpr double SIDE_DIVISOR = static_cast<double>(AppState::ATLAS_SIDE);
-    double atlasU = static_cast<double>(atlasX) / SIDE_DIVISOR;
-    double atlasV = static_cast<double>(atlasY) / SIDE_DIVISOR;
-    std::get<0>(geometry.uv) = atlasU;
-    std::get<1>(geometry.uv) = atlasV;
-    std::get<2>(geometry.uv) = atlasU + geometry.w / SIDE_DIVISOR;
-    std::get<3>(geometry.uv) = atlasV + geometry.h / SIDE_DIVISOR;
+    double atlas_u = static_cast<double>(atlas_x) / SIDE_DIVISOR;
+    double atlas_v = static_cast<double>(atlas_y) / SIDE_DIVISOR;
+    std::get<0>(geometry.uv) = atlas_u;
+    std::get<1>(geometry.uv) = atlas_v;
+    std::get<2>(geometry.uv) = atlas_u + geometry.w / SIDE_DIVISOR;
+    std::get<3>(geometry.uv) = atlas_v + geometry.h / SIDE_DIVISOR;
   }
 }
 
