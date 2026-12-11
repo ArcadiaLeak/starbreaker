@@ -1,5 +1,5 @@
 slangc shaders/fullscreen.slang -profile glsl_450 -target spirv -entry fs_main -entry vs_main -fvk-use-entrypoint-name -o fullscreen.spv
 slangc glyph_quad.vert.slang -target spirv -entry vertexMain -stage vertex -o glyph_quad.vert.spv
 slangc glyph_quad.frag.slang -target spirv -entry fragmentMain -stage fragment -o glyph_quad.frag.spv
-g++ -std=c++23 -g -O0 main.cpp -o build/starbreaker $(pkg-config --cflags --libs freetype2) -lSDL3 -lfreetype -lharfbuzz
-g++ -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-virtual-dtor -Wno-sign-compare -Wall -std=c++26 $(pkg-config --cflags --libs freetype2) -O0 -g -o build/starbreaker ./main.cpp -lSDL3 -lfreetype -lharfbuzz
+g++-16 -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-virtual-dtor -Wno-sign-compare -Wall -std=c++26 $(pkg-config --cflags --libs freetype2) -O0 -g -o build/starbreaker ./main.cpp -lSDL3 -lfreetype -lharfbuzz -licuuc
+g++-16 -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-virtual-dtor -Wno-sign-compare -Wall -std=c++26 -O0 -g --compile-std-module -fmodules -fmodule-only -c
