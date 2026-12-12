@@ -1,16 +1,4 @@
-#include <algorithm>
-#include <array>
-#include <cmath>
-#include <cstddef>
 #include <cstdint>
-#include <cstring>
-#include <format>
-#include <generator>
-#include <ranges>
-#include <stdexcept>
-#include <string>
-#include <vector>
-
 #define SDL_MAIN_USE_CALLBACKS 1
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_gpu.h>
@@ -22,6 +10,8 @@
 #include <harfbuzz/hb.h>
 #include <unicode/utext.h>
 #include <vulkan/vulkan.h>
+
+import std;
 
 struct RectInstance
 {
@@ -932,7 +922,6 @@ struct GlyphShapeItem
 
   void CreateRectInstancesBuffer();
   void TransferRectInstances();
-  void QueueVertexCopypass();
   bool VerifyAtlasCache();
 
   bool ReshapeText();
@@ -1122,11 +1111,11 @@ struct AppState
   static constexpr std::uint32_t ATLAS_SIDE = 1024;
   static constexpr std::uint32_t ATLAS_PADDING = 1;
   UniqueGPUTexture atlas_texture;
-  std::vector<std::shared_ptr<GlyphAtlasItem>> atlas_cache;
+  std::vector<GlyphAtlasItem> atlas_cache;
 
-  std::weak_ptr<GlyphShapeItem> caption_one_weak;
-  std::weak_ptr<GlyphShapeItem> caption_two_weak;
-  std::vector<std::shared_ptr<GlyphShapeItem>> shape_items;
+  std::pair<std::uint32_t, std::uint32_t> caption_one_hdl;
+  std::pair<std::uint32_t, std::uint32_t> caption_two_hdl;
+  std::vector<GlyphShapeItem> shape_items;
 
   UniqueFreetypeGlyph GetFtGlyph(hb_codepoint_t glyphid, int phase);
   const FT_Glyph_Metrics &GetFtMetricsForCodepoint(FT_ULong codepoint);
@@ -1166,7 +1155,6 @@ struct AppState
   void Instantiate(FT_Library library);
   void RecordGPUCopies(SDL_GPUCommandBuffer *command_buffer);
   void RecordGPURender(SDL_GPUCommandBuffer *command_buffer);
-  void PackAtlas();
 };
 
 void AppState::Instantiate(FT_Library library)
@@ -1705,39 +1693,6 @@ void GlyphBitmapToAtlas(const std::shared_ptr<GlyphAtlasItem> &atlas_item,
   }
 }
 
-void AppState::PackAtlas()
-{
-  std::uint32_t accum_x{}, accum_shelf{}, accum_page{};
-  for (const std::shared_ptr<GlyphAtlasItem> &atlas_item : atlas_cache)
-  {
-    const FT_Bitmap &bitmap = AsBitmapGlyph(atlas_item->ftglyph.get())->bitmap;
-    if (bitmap.width > ATLAS_SIDE || bitmap.rows > ATLAS_SIDE)
-      throw std::runtime_error{"Atlas packing failed: glyph too large!"};
-    auto &[atlas_x, atlas_shelf, atlas_page] = atlas_item->atlas_position;
-    if (atlas_x + bitmap.width > ATLAS_SIDE)
-    {
-      atlas_x = accum_x;
-      atlas_shelf = accum_shelf;
-    }
-    else
-    {
-      atlas_x = 0;
-      atlas_shelf = accum_shelf + 1;
-    }
-    accum_x = atlas_x + bitmap.width + ATLAS_PADDING;
-    accum_shelf = atlas_shelf;
-  }
-  constexpr std::uint32_t ATLAS_TEXTURE_SIZE = ATLAS_SIDE * ATLAS_SIDE;
-  unsigned char *transfer_buffer = static_cast<unsigned char *>(
-      transfer_pool.Allocate(gpu_device.get(), ATLAS_TEXTURE_SIZE));
-  std::memset(transfer_buffer, 0, ATLAS_TEXTURE_SIZE);
-  for (const std::shared_ptr<GlyphAtlasItem> &atlas_item : atlas_cache)
-    GlyphBitmapToAtlas(atlas_item, transfer_buffer);
-  CopyGlyphAtlas copypass_task{transfer_pool.GetTransferBufferLocation()};
-  copypass_task.transfer_source.offset -= ATLAS_TEXTURE_SIZE;
-  copypass_tasks.push_back(copypass_task);
-}
-
 void GlyphShapeItem::CreateRectInstancesBuffer()
 {
   std::uint32_t desired_size = static_cast<std::uint32_t>(
@@ -1776,17 +1731,6 @@ void GlyphShapeItem::TransferRectInstances()
                 sizeof(RectInstance));
     ++buffer_idx;
   }
-}
-
-void GlyphShapeItem::QueueVertexCopypass()
-{
-  CreateRectInstancesBuffer();
-  TransferRectInstances();
-  CopyGlyphVertices copypass_task{
-      this, app->transfer_pool.GetTransferBufferLocation()};
-  copypass_task.transfer_source.offset -= static_cast<std::uint32_t>(
-      hb_buffer_get_length(harfbuzz_buffer.get()) * sizeof(RectInstance));
-  app->copypass_tasks.push_back(copypass_task);
 }
 
 constexpr double MAX_SAFE_INTEGER = std::ldexp(1.0, 53) - 1;
@@ -2057,7 +2001,6 @@ void GlyphShapeItem::ReflowText()
   PopulateGlyphGeometries();
   cluster_sections = MakeClusterSections();
   std::tie(x_min, x_max, y_min, y_max) = MeasureText({}, {}, false);
-  QueueVertexCopypass();
 }
 
 void CopypassTaskVisitor::operator()(CopySelectionAreas task) const
@@ -2146,8 +2089,6 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
     caption_two->ReshapeText();
     app->shape_items.push_back(caption_two);
     app->caption_two_weak = caption_two;
-
-    app->PackAtlas();
 
     for (const std::shared_ptr<GlyphShapeItem> &shape_item : app->shape_items)
       shape_item->ReflowText();
