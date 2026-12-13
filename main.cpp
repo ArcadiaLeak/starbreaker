@@ -876,7 +876,6 @@ struct GlyphGeometry
   const GlyphAtlasItem *atlas_item;
   double w, h;
   std::array<double, 4> bbox;
-  std::array<double, 4> uv;
 };
 
 struct GlyphClusterSection
@@ -920,7 +919,6 @@ struct GlyphShapeItem
   std::uint32_t rect_instances_size = 0;
 
   void CreateRectInstancesBuffer();
-  void TransferRectInstances();
   bool VerifyAtlasCache();
 
   bool ReshapeText();
@@ -933,10 +931,6 @@ struct GlyphShapeItem
   FindClusterOffset(std::uint32_t textOffset) const;
 };
 
-struct CopyGlyphAtlas
-{
-  SDL_GPUTransferBufferLocation transfer_source;
-};
 struct CopyGlyphVertices
 {
   GlyphShapeItem *shape_item;
@@ -947,11 +941,9 @@ struct CopySelectionAreas
   std::uint32_t num_selections;
   SDL_GPUTransferBufferLocation transfer_source;
 };
-using CopypassTask =
-    std::variant<CopyGlyphAtlas, CopyGlyphVertices, CopySelectionAreas>;
-struct CopypassTaskVisitor
+using GPUCopyTask = std::variant<CopyGlyphVertices, CopySelectionAreas>;
+struct GPUCopyTaskVisitor
 {
-  void operator()(CopyGlyphAtlas task) const;
   void operator()(CopyGlyphVertices task) const;
   void operator()(CopySelectionAreas task) const;
   AppState *app;
@@ -1107,9 +1099,6 @@ struct AppState
   UniqueGPUDevice gpu_device;
   GPUTransferBufferPool transfer_pool;
 
-  static constexpr std::uint32_t ATLAS_SIDE = 1024;
-  static constexpr std::uint32_t ATLAS_PADDING = 1;
-  UniqueGPUTexture atlas_texture;
   std::vector<GlyphAtlasItem *> atlas_by_labels;
   std::list<GlyphAtlasItem> atlas_items;
 
@@ -1147,7 +1136,7 @@ struct AppState
   void WriteSelectionAreasForTransfer();
   void ReflowSelections();
 
-  std::vector<CopypassTask> copypass_tasks;
+  std::vector<GPUCopyTask> gpu_copy_tasks;
 
   SDL_AppResult Iterate() noexcept;
   SDL_AppResult HandleEvent(SDL_Event *event) noexcept;
@@ -1174,11 +1163,6 @@ void AppState::Instantiate(FT_Library library)
   const FT_Glyph_Metrics &haitch_metrics = GetFtMetricsForCodepoint(72);
   haitch_height = static_cast<double>(haitch_metrics.height) / 64.0;
 
-  GPUTextureCreateInfo texture_info{.format = SDL_GPU_TEXTUREFORMAT_R8_UNORM,
-                                    .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER,
-                                    .texture_w = ATLAS_SIDE,
-                                    .texture_h = ATLAS_SIDE};
-  atlas_texture = CreateGPUTexture(gpu_device.get(), texture_info);
   sampler = CreateCommonGPUSampler(gpu_device.get());
 
   selection_pipeline = CreateSelectionGPUGraphicsPipeline(gpu_device.get());
@@ -1200,15 +1184,15 @@ void AppState::Instantiate(FT_Library library)
 
 void AppState::RecordGPUCopies(SDL_GPUCommandBuffer *command_buffer)
 {
-  if (copypass_tasks.empty())
+  if (gpu_copy_tasks.empty())
     return;
   UniqueGPUCopyPass copypass{SDL_BeginGPUCopyPass(command_buffer)};
-  for (const CopypassTask &copypassTask : copypass_tasks)
-    copypassTask.visit(CopypassTaskVisitor{this, copypass.get()});
-  copypass_tasks.clear();
+  for (const GPUCopyTask &copypassTask : gpu_copy_tasks)
+    copypassTask.visit(GPUCopyTaskVisitor{this, copypass.get()});
+  gpu_copy_tasks.clear();
 }
 
-void CopypassTaskVisitor::operator()(CopyGlyphVertices task) const
+void GPUCopyTaskVisitor::operator()(CopyGlyphVertices task) const
 {
   const GlyphShapeItem &si = *task.shape_item;
   std::uint32_t buffer_size = static_cast<std::uint32_t>(
@@ -1325,47 +1309,6 @@ void GPURenderSequencer::DrawScene(SDL_GPUTexture *scene_texture,
   SDL_Rect scissor{0, 0, static_cast<int>(swapchain_w),
                    static_cast<int>(swapchain_h)};
   SDL_SetGPUScissor(render_pass.get(), &scissor);
-
-  SDL_BindGPUGraphicsPipeline(render_pass.get(), pipeline);
-  SDL_GPUTextureSamplerBinding sampler_binding{};
-  sampler_binding.texture = app->atlas_texture.get();
-  sampler_binding.sampler = app->sampler.get();
-  SDL_BindGPUFragmentSamplers(render_pass.get(), 0, &sampler_binding, 1);
-
-  struct alignas(16) BlitUniform
-  {
-    float tint[4];
-  };
-  BlitUniform blit{.tint = {1.0f, 1.0f, 1.0f, 1.0f}};
-  SDL_PushGPUFragmentUniformData(command_buffer, 0, &blit, sizeof(BlitUniform));
-
-  struct alignas(16) RectUniform
-  {
-    float viewport[2];
-    float translate[2];
-  };
-  for (const GlyphShapeItem &shape_item : app->shape_items)
-  {
-    SDL_GPUBufferBinding instance_binding{shape_item.rect_instances.get(), 0};
-    SDL_BindGPUVertexBuffers(render_pass.get(), 0, &instance_binding, 1);
-
-    RectUniform rect_uni{};
-    rect_uni.viewport[0] = static_cast<float>(swapchain_w);
-    rect_uni.viewport[1] = static_cast<float>(swapchain_h);
-    double vertical_translate = static_cast<double>(swapchain_h) -
-                                shape_item.GetMeasuredH() -
-                                shape_item.translate_y;
-    rect_uni.translate[0] =
-        static_cast<float>(std::trunc(shape_item.translate_x));
-    rect_uni.translate[1] = static_cast<float>(std::trunc(vertical_translate));
-
-    SDL_PushGPUVertexUniformData(command_buffer, 0, &rect_uni,
-                                 sizeof(RectUniform));
-
-    std::uint32_t num_instances =
-        hb_buffer_get_length(shape_item.harfbuzz_buffer.get());
-    SDL_DrawGPUPrimitives(render_pass.get(), 4, num_instances, 0, 0);
-  }
 }
 
 void GPURenderSequencer::VerifyStorageTextures()
@@ -1675,20 +1618,6 @@ bool GlyphShapeItem::VerifyAtlasCache()
   return ever_inserted;
 }
 
-void GlyphBitmapToAtlas(const std::shared_ptr<GlyphAtlasItem> &atlas_item,
-                        unsigned char *transfer_buffer)
-{
-  const FT_Bitmap &bitmap = AsBitmapGlyph(atlas_item->ftglyph.get())->bitmap;
-  for (std::uint32_t atlas_row = 0; atlas_row < bitmap.rows; ++atlas_row)
-  {
-    const auto &[atlas_x, atlas_y, atlas_page] = atlas_item->atlas_position;
-    std::uint32_t shelf_row = atlas_y + static_cast<std::uint32_t>(atlas_row);
-    std::uint32_t glyph_row = shelf_row * AppState::ATLAS_SIDE + atlas_x;
-    std::memcpy(transfer_buffer + glyph_row,
-                bitmap.buffer + atlas_row * bitmap.pitch, bitmap.width);
-  }
-}
-
 void GlyphShapeItem::CreateRectInstancesBuffer()
 {
   std::uint32_t desired_size = static_cast<std::uint32_t>(
@@ -1699,34 +1628,6 @@ void GlyphShapeItem::CreateRectInstancesBuffer()
   SDL_GPUBufferCreateInfo buffer_info{.usage = SDL_GPU_BUFFERUSAGE_VERTEX,
                                       .size = rect_instances_size};
   rect_instances = CreateGPUBuffer(app->gpu_device.get(), &buffer_info);
-}
-
-void GlyphShapeItem::TransferRectInstances()
-{
-  std::uint32_t buffer_size = static_cast<std::uint32_t>(
-      hb_buffer_get_length(harfbuzz_buffer.get()) * sizeof(RectInstance));
-  RectInstance *const buffer_begin = static_cast<RectInstance *>(
-      app->transfer_pool.Allocate(app->gpu_device.get(), buffer_size));
-  unsigned int buffer_idx{};
-  for (const GlyphGeometry &geometry : glyph_geometries)
-  {
-    if (not geometry.atlas_item)
-      continue;
-    RectInstance rect_instance{};
-    rect_instance.rect_position[0] =
-        static_cast<float>(std::get<0>(geometry.bbox));
-    rect_instance.rect_position[1] =
-        -1.0f * static_cast<float>(std::get<3>(geometry.bbox));
-    rect_instance.rect_size[0] = static_cast<float>(geometry.w);
-    rect_instance.rect_size[1] = static_cast<float>(geometry.h);
-    rect_instance.uv_rect[0] = static_cast<float>(std::get<0>(geometry.uv));
-    rect_instance.uv_rect[1] = static_cast<float>(std::get<1>(geometry.uv));
-    rect_instance.uv_rect[2] = static_cast<float>(std::get<2>(geometry.uv));
-    rect_instance.uv_rect[3] = static_cast<float>(std::get<3>(geometry.uv));
-    std::memcpy(buffer_begin + buffer_idx, &rect_instance,
-                sizeof(RectInstance));
-    ++buffer_idx;
-  }
 }
 
 constexpr double MAX_SAFE_INTEGER = std::ldexp(1.0, 53) - 1;
@@ -1851,16 +1752,6 @@ void GlyphShapeItem::PopulateGlyphGeometries()
         step.vert_offset - static_cast<double>(bitmap_glyph->top);
     std::get<3>(geometry.bbox) = std::get<2>(geometry.bbox) + geometry.h;
 
-    const auto [atlas_x, atlas_y, atlas_page] =
-        geometry.atlas_item->atlas_position;
-    constexpr double SIDE_DIVISOR = static_cast<double>(AppState::ATLAS_SIDE);
-    double atlas_u = static_cast<double>(atlas_x) / SIDE_DIVISOR;
-    double atlas_v = static_cast<double>(atlas_y) / SIDE_DIVISOR;
-    std::get<0>(geometry.uv) = atlas_u;
-    std::get<1>(geometry.uv) = atlas_v;
-    std::get<2>(geometry.uv) = atlas_u + geometry.w / SIDE_DIVISOR;
-    std::get<3>(geometry.uv) = atlas_v + geometry.h / SIDE_DIVISOR;
-
     glyph_geometries.push_back(geometry);
   }
 }
@@ -1917,21 +1808,6 @@ std::vector<GlyphClusterSection> GlyphShapeItem::MakeClusterSections()
 
   std::ranges::concat_view sectionsAll{sectionsHead, sectionsTail};
   return {std::from_range, sectionsAll};
-}
-
-void CopypassTaskVisitor::operator()(CopyGlyphAtlas task) const
-{
-  SDL_GPUTextureTransferInfo source{};
-  source.pixels_per_row = AppState::ATLAS_SIDE;
-  source.rows_per_layer = AppState::ATLAS_SIDE;
-  source.transfer_buffer = task.transfer_source.transfer_buffer;
-  source.offset = task.transfer_source.offset;
-  SDL_GPUTextureRegion destination{};
-  destination.texture = app->atlas_texture.get();
-  destination.w = AppState::ATLAS_SIDE;
-  destination.h = AppState::ATLAS_SIDE;
-  destination.d = 1;
-  SDL_UploadToGPUTexture(copypass, &source, &destination, true);
 }
 
 UniqueFreetypeGlyph AppState::GetFtGlyph(hb_codepoint_t glyphid, int phase)
@@ -1999,7 +1875,7 @@ void GlyphShapeItem::ReflowText()
   std::tie(x_min, x_max, y_min, y_max) = MeasureText({}, {}, false);
 }
 
-void CopypassTaskVisitor::operator()(CopySelectionAreas task) const
+void GPUCopyTaskVisitor::operator()(CopySelectionAreas task) const
 {
   SDL_GPUBufferRegion destination{};
   destination.buffer = app->selection_rects.get();
@@ -2013,12 +1889,12 @@ void AppState::ReflowSelections()
       static_cast<std::uint32_t>(selection_areas.size());
   VerifySelectionBuffersCapacity(num_selections);
   WriteSelectionAreasForTransfer();
-  CopySelectionAreas copypass_task{};
-  copypass_task.num_selections = num_selections;
-  copypass_task.transfer_source = transfer_pool.GetTransferBufferLocation();
-  copypass_task.transfer_source.offset -=
+  CopySelectionAreas task{};
+  task.num_selections = num_selections;
+  task.transfer_source = transfer_pool.GetTransferBufferLocation();
+  task.transfer_source.offset -=
       static_cast<std::uint32_t>(num_selections * sizeof(RectInstance));
-  copypass_tasks.push_back(copypass_task);
+  gpu_copy_tasks.push_back(task);
 }
 
 void AppState::VerifySelectionBuffersCapacity(std::uint32_t num_selections)
