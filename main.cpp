@@ -1763,14 +1763,12 @@ GlyphShapeItem::MeasureText(std::pair<std::uint32_t, double> start,
           AsBitmapGlyph(first_geometry->atlas_item->ftglyph.get());
       clusterL -= std::max(static_cast<double>(bitmapGlyph->left), 0.0);
     }
-    std::ranges::transform_view geometriesTop{
-        clusterSection.geometries, [](const GlyphGeometry &geometry)
-        { return std::get<2>(geometry.bbox); }};
-    double clusterT = std::ranges::min(geometriesTop);
-    std::ranges::transform_view geometriesBottom{
-        clusterSection.geometries, [](const GlyphGeometry &geometry)
-        { return std::get<3>(geometry.bbox); }};
-    double clusterB = std::ranges::max(geometriesBottom);
+    double clusterT{MAX_SAFE_INTEGER};
+    for (const GlyphGeometry &geometry : clusterSection.geometries)
+      clusterT = std::min(clusterT, std::get<2>(geometry.bbox));
+    double clusterB{MIN_SAFE_INTEGER};
+    for (const GlyphGeometry &geometry : clusterSection.geometries)
+      clusterB = std::max(clusterB, std::get<3>(geometry.bbox));
     double normalStart = clusterIdx == clusterStart ? codepointStart : 0;
     double normalFinal =
         finalBound && clusterIdx == clusterFinal ? codepointFinal : 1;
