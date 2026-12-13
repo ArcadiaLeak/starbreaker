@@ -1113,8 +1113,8 @@ struct AppState
   UniqueGPUTexture atlas_texture;
   std::vector<GlyphAtlasItem> atlas_cache;
 
-  std::list<GlyphShapeItem>::iterator caption_one_it;
-  std::list<GlyphShapeItem>::iterator caption_two_it;
+  GlyphShapeItem *caption_one;
+  GlyphShapeItem *caption_two;
   std::list<GlyphShapeItem> shape_items;
 
   UniqueFreetypeGlyph GetFtGlyph(hb_codepoint_t glyphid, int phase);
@@ -1344,26 +1344,26 @@ void GPURenderSequencer::DrawScene(SDL_GPUTexture *scene_texture,
     float viewport[2];
     float translate[2];
   };
-  for (const std::shared_ptr<GlyphShapeItem> &shape_item : app->shape_items)
+  for (const GlyphShapeItem &shape_item : app->shape_items)
   {
-    SDL_GPUBufferBinding instance_binding{shape_item->rect_instances.get(), 0};
+    SDL_GPUBufferBinding instance_binding{shape_item.rect_instances.get(), 0};
     SDL_BindGPUVertexBuffers(render_pass.get(), 0, &instance_binding, 1);
 
     RectUniform rect_uni{};
     rect_uni.viewport[0] = static_cast<float>(swapchain_w);
     rect_uni.viewport[1] = static_cast<float>(swapchain_h);
     double vertical_translate = static_cast<double>(swapchain_h) -
-                                shape_item->GetMeasuredH() -
-                                shape_item->translate_y;
+                                shape_item.GetMeasuredH() -
+                                shape_item.translate_y;
     rect_uni.translate[0] =
-        static_cast<float>(std::trunc(shape_item->translate_x));
+        static_cast<float>(std::trunc(shape_item.translate_x));
     rect_uni.translate[1] = static_cast<float>(std::trunc(vertical_translate));
 
     SDL_PushGPUVertexUniformData(command_buffer, 0, &rect_uni,
                                  sizeof(RectUniform));
 
     std::uint32_t num_instances =
-        hb_buffer_get_length(shape_item->harfbuzz_buffer.get());
+        hb_buffer_get_length(shape_item.harfbuzz_buffer.get());
     SDL_DrawGPUPrimitives(render_pass.get(), 4, num_instances, 0, 0);
   }
 }
@@ -1617,14 +1617,12 @@ SDL_AppResult AppState::HandleEvent(SDL_Event *event) noexcept
 
   case SDL_EVENT_WINDOW_RESIZED:
   {
-    std::shared_ptr<GlyphShapeItem> caption_one{caption_one_weak};
     caption_one->translate_x = 0.5 * static_cast<double>(event->window.data1) -
                                caption_one->GetMeasuredW() * 0.5;
     caption_one->translate_y =
         5.0 / 12.0 * static_cast<double>(event->window.data2) -
         caption_one->GetMeasuredH() * 0.5;
 
-    std::shared_ptr<GlyphShapeItem> caption_two{caption_two_weak};
     caption_two->translate_x = 0.5 * static_cast<double>(event->window.data1) -
                                caption_two->GetMeasuredW() * 0.5;
     caption_two->translate_y =
@@ -2076,31 +2074,27 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
     *appstate = app;
     app->Instantiate(globalFTLibrary);
 
-    app->caption_one_it = app->shape_items.emplace(app->shape_items.end(), app);
-    app->caption_one_it->shape_str = "Hello figure kerning Text";
-    app->caption_one_it->ReshapeText();
+    app->caption_one = &app->shape_items.emplace_back(app);
+    app->caption_one->shape_str = "Hello figure kerning Text";
+    app->caption_one->ReshapeText();
 
-    app->caption_two_it = app->shape_items.emplace(app->shape_items.end(), app);
-    app->caption_two_it->shape_str =
+    app->caption_two = &app->shape_items.emplace_back(app);
+    app->caption_two->shape_str =
         "The quick brown fox jumps over the lazy dog.";
-    app->caption_two_it->ReshapeText();
+    app->caption_two->ReshapeText();
 
     for (GlyphShapeItem &shape_item : app->shape_items)
       shape_item.ReflowText();
 
     auto [windowW, windowH] = GetWindowSizeInPixels(app->main_window.get());
-    app->caption_one_it->translate_x =
-        0.5 * static_cast<double>(windowW) -
-        0.5 * app->caption_one_it->GetMeasuredW();
-    app->caption_one_it->translate_y =
-        5.0 / 12.0 * static_cast<double>(windowH) -
-        0.5 * app->caption_one_it->GetMeasuredH();
-    app->caption_two_it->translate_x =
-        0.5 * static_cast<double>(windowW) -
-        0.5 * app->caption_two_it->GetMeasuredW();
-    app->caption_two_it->translate_y =
-        7.0 / 12.0 * static_cast<double>(windowH) -
-        0.5 * app->caption_two_it->GetMeasuredH();
+    app->caption_one->translate_x = 0.5 * static_cast<double>(windowW) -
+                                    0.5 * app->caption_one->GetMeasuredW();
+    app->caption_one->translate_y = 5.0 / 12.0 * static_cast<double>(windowH) -
+                                    0.5 * app->caption_one->GetMeasuredH();
+    app->caption_two->translate_x = 0.5 * static_cast<double>(windowW) -
+                                    0.5 * app->caption_two->GetMeasuredW();
+    app->caption_two->translate_y = 7.0 / 12.0 * static_cast<double>(windowH) -
+                                    0.5 * app->caption_two->GetMeasuredH();
 
     return SDL_APP_CONTINUE;
   }
