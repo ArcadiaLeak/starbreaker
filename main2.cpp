@@ -7,14 +7,24 @@ import std;
 
 struct app_state
 {
-  struct wl_display *display;
-  struct wl_compositor *compositor;
-  struct wl_shm *shm;
-  struct xdg_wm_base *wm_base;
-  struct wl_surface *surface;
-  struct xdg_surface *xdg_surface;
-  struct xdg_toplevel *xdg_toplevel;
-  bool running;
+  struct wl_display *display = nullptr;
+  struct wl_registry *registry = nullptr;
+  struct wl_compositor *compositor = nullptr;
+  struct wl_shm *shm = nullptr;
+  struct xdg_wm_base *wm_base = nullptr;
+  struct wl_surface *surface = nullptr;
+  struct xdg_surface *xdg_surface = nullptr;
+  struct xdg_toplevel *xdg_toplevel = nullptr;
+  bool running = true;
+};
+
+/* --- Buffer Release Listener --- */
+static void buffer_release(void *data, struct wl_buffer *wl_buffer)
+{
+  wl_buffer_destroy(wl_buffer);
+}
+static const struct wl_buffer_listener buffer_listener = {
+    .release = buffer_release,
 };
 
 /* --- Shared Memory Buffer Helper --- */
@@ -25,10 +35,23 @@ static struct wl_buffer *create_shm_buffer(struct wl_shm *shm, int width,
   int size = stride * height;
 
   int fd = memfd_create("wl-shm-buffer", MFD_CLOEXEC);
-  ftruncate(fd, size);
+  if (fd < 0)
+    return nullptr;
+
+  if (ftruncate(fd, size) < 0)
+  {
+    close(fd);
+    return nullptr;
+  }
 
   uint32_t *data = static_cast<uint32_t *>(
       mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
+  if (data == MAP_FAILED)
+  {
+    close(fd);
+    return nullptr;
+  }
+
   for (int i = 0; i < width * height; ++i)
   {
     data[i] = 0xFF2B579A; /* ARGB8888: solid blue */
@@ -40,6 +63,8 @@ static struct wl_buffer *create_shm_buffer(struct wl_shm *shm, int width,
       pool, 0, width, height, stride, WL_SHM_FORMAT_ARGB8888);
   wl_shm_pool_destroy(pool);
   close(fd);
+
+  wl_buffer_add_listener(buffer, &buffer_listener, nullptr);
   return buffer;
 }
 
@@ -61,8 +86,11 @@ static void xdg_surface_configure(void *data, struct xdg_surface *xdg_surface,
 
   /* Attach a buffer and commit ONLY after acking configure */
   struct wl_buffer *buffer = create_shm_buffer(state->shm, 400, 300);
-  wl_surface_attach(state->surface, buffer, 0, 0);
-  wl_surface_commit(state->surface);
+  if (buffer)
+  {
+    wl_surface_attach(state->surface, buffer, 0, 0);
+    wl_surface_commit(state->surface);
+  }
 }
 static const struct xdg_surface_listener xdg_surface_listener = {
     .configure = xdg_surface_configure,
@@ -72,8 +100,6 @@ static void xdg_toplevel_configure(void *data, struct xdg_toplevel *toplevel,
                                    int32_t width, int32_t height,
                                    struct wl_array *states)
 {
-  /* Width/height will be 0 on initial configure if compositor lets client
-   * choose */
 }
 static void xdg_toplevel_close(void *data, struct xdg_toplevel *toplevel)
 {
@@ -119,18 +145,27 @@ static const struct wl_registry_listener registry_listener = {
 
 int main(void)
 {
-  struct app_state state = {.running = true};
+  int exit_code = 0;
+  struct app_state state{};
 
   /* 1. Connect and discover globals */
   state.display = wl_display_connect(NULL);
   if (!state.display)
   {
-    fprintf(stderr, "Failed to connect to Wayland display\n");
+    std::println(stderr, "Failed to connect to Wayland display");
     return 1;
   }
-  struct wl_registry *registry = wl_display_get_registry(state.display);
-  wl_registry_add_listener(registry, &registry_listener, &state);
+
+  state.registry = wl_display_get_registry(state.display);
+  wl_registry_add_listener(state.registry, &registry_listener, &state);
   wl_display_roundtrip(state.display);
+
+  if (!state.compositor || !state.shm || !state.wm_base)
+  {
+    std::println(stderr, "Missing required Wayland globals");
+    exit_code = 1;
+    goto cleanup;
+  }
 
   /* 2. Create surface and assign the xdg_toplevel role */
   state.surface = wl_compositor_create_surface(state.compositor);
@@ -149,6 +184,25 @@ int main(void)
   {
   }
 
-  wl_display_disconnect(state.display);
-  return 0;
+cleanup:
+  if (state.xdg_toplevel)
+    xdg_toplevel_destroy(state.xdg_toplevel);
+  if (state.xdg_surface)
+    xdg_surface_destroy(state.xdg_surface);
+  if (state.surface)
+    wl_surface_destroy(state.surface);
+
+  if (state.wm_base)
+    xdg_wm_base_destroy(state.wm_base);
+  if (state.shm)
+    wl_shm_destroy(state.shm);
+  if (state.compositor)
+    wl_compositor_destroy(state.compositor);
+  if (state.registry)
+    wl_registry_destroy(state.registry);
+
+  if (state.display)
+    wl_display_disconnect(state.display);
+
+  return exit_code;
 }
