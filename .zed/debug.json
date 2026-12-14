@@ -5,9 +5,18 @@
 [
   {
     "adapter": "GDB",
-    "label": "language (GDB)",
+    "label": "C++ (GDB)",
     "request": "launch",
     "program": "./build/starbreaker",
+    "args": [],
+    "stopAtBeginningOfMainSubprogram": true,
+    "cwd": "/home/evgenii/starbreaker",
+  },
+  {
+    "adapter": "GDB",
+    "label": "Zig (GDB)",
+    "request": "launch",
+    "program": "./build/starbreaker_zig",
     "args": [],
     "stopAtBeginningOfMainSubprogram": true,
     "cwd": "/home/evgenii/starbreaker",
