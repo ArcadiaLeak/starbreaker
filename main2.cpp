@@ -5,6 +5,12 @@
 
 import std;
 
+#define NON_COPYABLE_NON_MOVABLE(ClassName)                                    \
+  ClassName(const ClassName &) = delete;                                       \
+  ClassName &operator=(const ClassName &) = delete;                            \
+  ClassName(ClassName &&) = delete;                                            \
+  ClassName &operator=(ClassName &&) = delete
+
 struct app_state
 {
   struct wl_display *display = nullptr;
@@ -148,13 +154,20 @@ int main(void)
   int exit_code = 0;
   struct app_state state{};
 
-  /* 1. Connect and discover globals */
+  struct wl_display_deleter_t
+  {
+    wl_display &display;
+    explicit wl_display_deleter_t(wl_display &d) : display{d} {}
+    ~wl_display_deleter_t() { wl_display_disconnect(&display); }
+    NON_COPYABLE_NON_MOVABLE(wl_display_deleter_t);
+  };
   state.display = wl_display_connect(NULL);
   if (!state.display)
   {
     std::println(stderr, "Failed to connect to Wayland display");
     return 1;
   }
+  wl_display_deleter_t display_deleter{*state.display};
 
   state.registry = wl_display_get_registry(state.display);
   wl_registry_add_listener(state.registry, &registry_listener, &state);
@@ -200,9 +213,6 @@ cleanup:
     wl_compositor_destroy(state.compositor);
   if (state.registry)
     wl_registry_destroy(state.registry);
-
-  if (state.display)
-    wl_display_disconnect(state.display);
 
   return exit_code;
 }
