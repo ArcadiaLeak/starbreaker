@@ -83,76 +83,19 @@ hb_font_t *CreateHarfbuzzFont(FT_Library library, const char *filepath,
   }
 }
 
-SDL_GPUDevice *CreateGPUDevice()
-{
-  SDL_GPUVulkanOptions vulkan_options{};
-  vulkan_options.vulkan_api_version = VK_API_VERSION_1_3;
-
-  SDL_PropertiesID device_props = SDL_CreateProperties();
-  SDL_SetStringProperty(device_props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING,
-                        "vulkan");
-  SDL_SetBooleanProperty(device_props,
-                         SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, true);
-  SDL_SetBooleanProperty(
-      device_props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
-  SDL_SetPointerProperty(device_props,
-                         SDL_PROP_GPU_DEVICE_CREATE_VULKAN_OPTIONS_POINTER,
-                         &vulkan_options);
-  SDL_GPUDevice *device = SDL_CreateGPUDeviceWithProperties(device_props);
-  SDL_DestroyProperties(device_props);
-
-  if (not device)
-    std::terminate();
-  return device;
-}
-
 constexpr double INITIAL_WINDOW_W = 800.0;
 constexpr double INITIAL_WINDOW_H = 600.0;
 
-struct WindowDeleter
-{
-  void operator()(SDL_Window *window) const;
-};
-using UniqueWindow = std::unique_ptr<SDL_Window, WindowDeleter>;
-void WindowDeleter::operator()(SDL_Window *window) const
-{
-  SDL_DestroyWindow(window);
-}
-
-std::optional<UniqueWindow> CreateWindow(const char *title, int width,
-                                         int height)
+SDL_Window *CreateWindow(const char *title, int width, int height)
 {
   SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
   SDL_Window *window = SDL_CreateWindow(title, width, height, flags);
   if (not window)
-    return std::nullopt;
-  return UniqueWindow{window};
+    std::terminate();
+  return window;
 }
 
-struct WindowForGPUDeviceDeleter
-{
-  SDL_GPUDevice *device;
-  void operator()(SDL_Window *window) const;
-};
-using UniqueWindowForGPUDevice =
-    std::unique_ptr<SDL_Window, WindowForGPUDeviceDeleter>;
-void WindowForGPUDeviceDeleter::operator()(SDL_Window *window) const
-{
-  SDL_ReleaseWindowFromGPUDevice(device, window);
-}
-
-UniqueWindowForGPUDevice ClaimWindowForGPUDevice(SDL_GPUDevice *device,
-                                                 SDL_Window *window)
-{
-  if (not SDL_ClaimWindowForGPUDevice(device, window))
-  {
-    std::string errorMsg{"SDL_ClaimWindowForGPUDevice failed: "};
-    throw std::runtime_error{errorMsg + SDL_GetError()};
-  }
-  return UniqueWindowForGPUDevice{window, WindowForGPUDeviceDeleter{device}};
-}
-
-float getWindowDisplayScale(SDL_Window *window)
+float GetWindowDisplayScale(SDL_Window *window)
 {
   float scale = SDL_GetWindowDisplayScale(window);
   if (scale == 0.0f)
@@ -1066,14 +1009,55 @@ void *GPUTransferBufferPool::Allocate(SDL_GPUDevice *device,
   return current_block.get();
 }
 
+struct GPUDevice
+{
+  SDL_GPUDevice *sdl_ptr;
+  void Instantiate();
+  void Demolish();
+};
+
+void GPUDevice::Instantiate()
+{
+  SDL_GPUVulkanOptions vulkan_options{};
+  vulkan_options.vulkan_api_version = VK_API_VERSION_1_3;
+
+  SDL_PropertiesID device_props = SDL_CreateProperties();
+  SDL_SetStringProperty(device_props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING,
+                        "vulkan");
+  SDL_SetBooleanProperty(device_props,
+                         SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, true);
+  SDL_SetBooleanProperty(
+      device_props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
+  SDL_SetPointerProperty(device_props,
+                         SDL_PROP_GPU_DEVICE_CREATE_VULKAN_OPTIONS_POINTER,
+                         &vulkan_options);
+  sdl_ptr = SDL_CreateGPUDeviceWithProperties(device_props);
+  SDL_DestroyProperties(device_props);
+
+  if (not sdl_ptr)
+    std::terminate();
+}
+
+void GPUDevice::Demolish()
+{
+  if (not sdl_ptr)
+    return;
+  if (not SDL_WaitForGPUIdle(sdl_ptr))
+  {
+    SDL_Log("SDL_WaitForGPUIdle failed: %s", SDL_GetError());
+    std::terminate();
+  }
+  SDL_DestroyGPUDevice(sdl_ptr);
+}
+
 struct AppState
 {
   hb_font_t *harfbuzz_font;
 
-  UniqueWindow main_window;
-  UniqueWindowForGPUDevice main_window_for_gpu_device;
-  SDL_GPUDevice *gpu_device;
+  GPUDevice gpu_device;
   GPUTransferBufferPool transfer_pool;
+  SDL_Window *main_window;
+  bool main_window_claimed;
 
   std::vector<GlyphAtlasItem *> atlas_by_labels;
   std::list<GlyphAtlasItem> atlas_items;
@@ -1118,7 +1102,7 @@ struct AppState
   SDL_AppResult HandleEvent(SDL_Event *event) noexcept;
 
   void Instantiate(FT_Library library);
-  void Disembody();
+  void Demolish();
 
   void RecordGPUCopies(SDL_GPUCommandBuffer *command_buffer);
   void RecordGPURender(SDL_GPUCommandBuffer *command_buffer);
@@ -1126,51 +1110,48 @@ struct AppState
 
 void AppState::Instantiate(FT_Library library)
 {
-  gpu_device = CreateGPUDevice();
+  gpu_device.Instantiate();
   main_window = CreateWindow("Hello GPU", static_cast<int>(INITIAL_WINDOW_W),
-                             static_cast<int>(INITIAL_WINDOW_H))
-                    .value();
-  SetWindowMinimumSize(main_window.get(), static_cast<int>(INITIAL_WINDOW_W),
+                             static_cast<int>(INITIAL_WINDOW_H));
+  SetWindowMinimumSize(main_window, static_cast<int>(INITIAL_WINDOW_W),
                        static_cast<int>(INITIAL_WINDOW_H));
-  main_window_for_gpu_device =
-      ClaimWindowForGPUDevice(gpu_device, main_window.get());
+  if (not SDL_ClaimWindowForGPUDevice(gpu_device.sdl_ptr, main_window))
+    std::terminate();
+  main_window_claimed = true;
 
   harfbuzz_font = CreateHarfbuzzFont(library, "assets/DejaVuSans.ttf", 10 * 64,
-                                     getWindowDisplayScale(main_window.get()));
+                                     GetWindowDisplayScale(main_window));
   hb_ft_font_set_load_flags(harfbuzz_font,
                             FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT);
   const FT_Glyph_Metrics &haitch_metrics = GetFtMetricsForCodepoint(72);
   haitch_height = static_cast<double>(haitch_metrics.height) / 64.0;
 
-  sampler = CreateCommonGPUSampler(gpu_device);
+  sampler = CreateCommonGPUSampler(gpu_device.sdl_ptr);
 
-  selection_pipeline = CreateSelectionGPUGraphicsPipeline(gpu_device);
-  difference_blend_pipeline = CreateDifferenceBlendGPUPipeline(gpu_device);
+  selection_pipeline = CreateSelectionGPUGraphicsPipeline(gpu_device.sdl_ptr);
+  difference_blend_pipeline =
+      CreateDifferenceBlendGPUPipeline(gpu_device.sdl_ptr);
   offscreen_glyph_pipeline = CreateGlyphGPUGraphicsPipeline(
-      gpu_device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+      gpu_device.sdl_ptr, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
   SDL_GPUTextureFormat swapchain_texture_format =
-      SDL_GetGPUSwapchainTextureFormat(gpu_device, main_window.get());
-  swapchain_glyph_pipeline =
-      CreateGlyphGPUGraphicsPipeline(gpu_device, swapchain_texture_format);
+      SDL_GetGPUSwapchainTextureFormat(gpu_device.sdl_ptr, main_window);
+  swapchain_glyph_pipeline = CreateGlyphGPUGraphicsPipeline(
+      gpu_device.sdl_ptr, swapchain_texture_format);
   textured_rect_pipeline = CreateTexturedRectGPUGraphicsPipeline(
-      gpu_device, swapchain_texture_format);
-  solid_rect_pipeline =
-      CreateSolidRectGPUGraphicsPipeline(gpu_device, swapchain_texture_format);
+      gpu_device.sdl_ptr, swapchain_texture_format);
+  solid_rect_pipeline = CreateSolidRectGPUGraphicsPipeline(
+      gpu_device.sdl_ptr, swapchain_texture_format);
 
-  transfer_pool.Instantiate(gpu_device);
+  transfer_pool.Instantiate(gpu_device.sdl_ptr);
 }
 
-void AppState::Disembody()
+void AppState::Demolish()
 {
-  if (gpu_device)
-  {
-    if (not SDL_WaitForGPUIdle(gpu_device))
-    {
-      SDL_Log("SDL_WaitForGPUIdle failed: %s", SDL_GetError());
-      std::terminate();
-    }
-    SDL_DestroyGPUDevice(gpu_device);
-  }
+  if (main_window_claimed)
+    SDL_ReleaseWindowFromGPUDevice(gpu_device.sdl_ptr, main_window);
+  if (main_window)
+    SDL_DestroyWindow(main_window);
+  gpu_device.Demolish();
   if (harfbuzz_font)
     hb_font_destroy(harfbuzz_font);
 }
@@ -1199,7 +1180,7 @@ void AppState::RecordGPURender(SDL_GPUCommandBuffer *command_buffer)
 {
   GPURenderSequencer render_sequencer{this, command_buffer};
   render_sequencer.swapchain_texture = WaitAndAcquireGPUSwapchainTexture(
-      command_buffer, main_window.get(), &render_sequencer.swapchain_w,
+      command_buffer, main_window, &render_sequencer.swapchain_w,
       &render_sequencer.swapchain_h);
   if (not render_sequencer.swapchain_texture)
     return;
@@ -1322,21 +1303,24 @@ void GPURenderSequencer::VerifyStorageTextures()
   offscreen_info.texture_h = app->offscreen_h;
   offscreen_info.usage = SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ |
                          SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
-  app->offscreen_texture = CreateGPUTexture(app->gpu_device, offscreen_info);
+  app->offscreen_texture =
+      CreateGPUTexture(app->gpu_device.sdl_ptr, offscreen_info);
   GPUTextureCreateInfo selection_info{};
   selection_info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
   selection_info.texture_w = app->offscreen_w;
   selection_info.texture_h = app->offscreen_h;
   selection_info.usage = SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ |
                          SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
-  app->selection_texture = CreateGPUTexture(app->gpu_device, selection_info);
+  app->selection_texture =
+      CreateGPUTexture(app->gpu_device.sdl_ptr, selection_info);
   GPUTextureCreateInfo processed_info{};
   processed_info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
   processed_info.texture_w = app->offscreen_w;
   processed_info.texture_h = app->offscreen_h;
   processed_info.usage =
       SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE;
-  app->processed_texture = CreateGPUTexture(app->gpu_device, processed_info);
+  app->processed_texture =
+      CreateGPUTexture(app->gpu_device.sdl_ptr, processed_info);
 }
 
 void GPURenderSequencer::DrawSelectedAreas()
@@ -1421,7 +1405,7 @@ SDL_AppResult AppState::Iterate() noexcept
     }
     transfer_pool.current_block = nullptr;
     EngagedGPUCommandBuffer command_buffer =
-        AcquireGPUCommandBuffer(gpu_device);
+        AcquireGPUCommandBuffer(gpu_device.sdl_ptr);
     RecordGPUCopies(command_buffer.get());
     RecordGPURender(command_buffer.get());
     transfer_pool.Clear();
@@ -1617,7 +1601,7 @@ void GlyphShapeItem::CreateRectInstancesBuffer()
   rect_instances_size = desired_size;
   SDL_GPUBufferCreateInfo buffer_info{.usage = SDL_GPU_BUFFERUSAGE_VERTEX,
                                       .size = rect_instances_size};
-  rect_instances = CreateGPUBuffer(app->gpu_device, &buffer_info);
+  rect_instances = CreateGPUBuffer(app->gpu_device.sdl_ptr, &buffer_info);
 }
 
 constexpr double MAX_SAFE_INTEGER = std::ldexp(1.0, 53) - 1;
@@ -1895,13 +1879,13 @@ void AppState::VerifySelectionBuffersCapacity(std::uint32_t num_selections)
   selection_rects_bytesize = desired_size;
   SDL_GPUBufferCreateInfo buffer_info{.usage = SDL_GPU_BUFFERUSAGE_VERTEX,
                                       .size = selection_rects_bytesize};
-  selection_rects = CreateGPUBuffer(gpu_device, &buffer_info);
+  selection_rects = CreateGPUBuffer(gpu_device.sdl_ptr, &buffer_info);
 }
 
 void AppState::WriteSelectionAreasForTransfer()
 {
   RectInstance *selection_transfer = static_cast<RectInstance *>(
-      transfer_pool.Allocate(gpu_device, selection_rects_bytesize));
+      transfer_pool.Allocate(gpu_device.sdl_ptr, selection_rects_bytesize));
   for (const std::array<double, 4> &selection_area : selection_areas)
   {
     auto [rect_x, rect_y, rect_w, rect_h] = selection_area;
@@ -1950,7 +1934,7 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
     for (GlyphShapeItem &shape_item : app->shape_items)
       shape_item.ReflowText();
 
-    auto [windowW, windowH] = GetWindowSizeInPixels(app->main_window.get());
+    auto [windowW, windowH] = GetWindowSizeInPixels(app->main_window);
     app->caption_one->translate_x = 0.5 * static_cast<double>(windowW) -
                                     0.5 * app->caption_one->GetMeasuredW();
     app->caption_one->translate_y = 5.0 / 12.0 * static_cast<double>(windowH) -
@@ -1972,7 +1956,7 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
 void SDL_AppQuit(void *appstate, SDL_AppResult result)
 {
   AppState *app = static_cast<AppState *>(appstate);
-  app->Disembody();
+  app->Demolish();
   delete app;
   if (globalFTLibrary)
   {
