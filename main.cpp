@@ -52,17 +52,6 @@ FT_BitmapGlyph AsBitmapGlyph(FT_Glyph ftglyph)
   return reinterpret_cast<FT_BitmapGlyph>(ftglyph);
 }
 
-struct HarfbuzzBufferDeleter
-{
-  void operator()(hb_buffer_t *harfbuzzBuffer) const;
-};
-using UniqueHarfbuzzBuffer =
-    std::unique_ptr<hb_buffer_t, HarfbuzzBufferDeleter>;
-void HarfbuzzBufferDeleter::operator()(hb_buffer_t *harfbuzzBuffer) const
-{
-  hb_buffer_destroy(harfbuzzBuffer);
-}
-
 hb_font_t *CreateHarfbuzzFont(FT_Library library, const char *filepath,
                               FT_F26Dot6 fontsize, float display_scale)
 {
@@ -771,8 +760,11 @@ struct AppState;
 struct GlyphShapeItem
 {
   AppState *app;
-  UniqueHarfbuzzBuffer harfbuzz_buffer;
+  hb_buffer_t *harfbuzz_buffer;
   std::string shape_str;
+
+  void Instantiate();
+  void Demolish();
 
   double translate_x = 0, translate_y = 0;
   double x_min = 0, x_max = 0;
@@ -805,6 +797,13 @@ struct GlyphShapeItem
   std::pair<std::uint32_t, double>
   FindClusterOffset(std::uint32_t textOffset) const;
 };
+
+void GlyphShapeItem::Instantiate() { harfbuzz_buffer = hb_buffer_create(); }
+void GlyphShapeItem::Demolish()
+{
+  if (harfbuzz_buffer)
+    hb_buffer_destroy(harfbuzz_buffer);
+}
 
 struct CopyGlyphVertices
 {
@@ -1126,7 +1125,7 @@ void GPUCopyTaskVisitor::operator()(CopyGlyphVertices task) const
 {
   const GlyphShapeItem &si = *task.shape_item;
   std::uint32_t buffer_size = static_cast<std::uint32_t>(
-      hb_buffer_get_length(si.harfbuzz_buffer.get()) * sizeof(RectInstance));
+      hb_buffer_get_length(si.harfbuzz_buffer) * sizeof(RectInstance));
   SDL_GPUBufferRegion dst{
       .buffer = si.rect_instances.get(), .offset = 0, .size = buffer_size};
   SDL_UploadToGPUBuffer(copypass, &task.transfer_source, &dst, true);
@@ -1507,8 +1506,8 @@ SDL_AppResult AppState::HandleEvent(SDL_Event *event) noexcept
 bool GlyphShapeItem::VerifyAtlasCache()
 {
   std::span<hb_glyph_info_t> glyph_infos{
-      hb_buffer_get_glyph_infos(harfbuzz_buffer.get(), nullptr),
-      hb_buffer_get_length(harfbuzz_buffer.get())};
+      hb_buffer_get_glyph_infos(harfbuzz_buffer, nullptr),
+      hb_buffer_get_length(harfbuzz_buffer)};
   bool ever_inserted{};
   for (const auto &[step, glyph_info] :
        std::views::zip(glyph_steps, glyph_infos))
@@ -1543,7 +1542,7 @@ bool GlyphShapeItem::VerifyAtlasCache()
 void GlyphShapeItem::CreateRectInstancesBuffer()
 {
   std::uint32_t desired_size = static_cast<std::uint32_t>(
-      hb_buffer_get_length(harfbuzz_buffer.get()) * sizeof(RectInstance));
+      hb_buffer_get_length(harfbuzz_buffer) * sizeof(RectInstance));
   if (rect_instances_size == desired_size)
     return;
   rect_instances_size = desired_size;
@@ -1607,10 +1606,9 @@ GlyphShapeItem::MeasureText(std::pair<std::uint32_t, double> start,
 
 std::generator<GlyphCaretStep> GlyphShapeItem::EmitGlyphSteps()
 {
-  unsigned int buffer_len = hb_buffer_get_length(harfbuzz_buffer.get());
+  unsigned int buffer_len = hb_buffer_get_length(harfbuzz_buffer);
   std::span<const hb_glyph_position_t> positions{
-      hb_buffer_get_glyph_positions(harfbuzz_buffer.get(), nullptr),
-      buffer_len};
+      hb_buffer_get_glyph_positions(harfbuzz_buffer, nullptr), buffer_len};
   GlyphCaretStep step{};
   auto GetPositionInPixels = [](hb_position_t pos) -> double
   {
@@ -1635,8 +1633,8 @@ std::generator<GlyphCaretStep> GlyphShapeItem::EmitGlyphSteps()
 void GlyphShapeItem::PopulateGlyphGeometries()
 {
   std::span<const hb_glyph_info_t> glyph_infos{
-      hb_buffer_get_glyph_infos(harfbuzz_buffer.get(), nullptr),
-      hb_buffer_get_length(harfbuzz_buffer.get())};
+      hb_buffer_get_glyph_infos(harfbuzz_buffer, nullptr),
+      hb_buffer_get_length(harfbuzz_buffer)};
   for (const auto &[step, glyph_info] :
        std::views::zip(glyph_steps, glyph_infos))
   {
@@ -1681,7 +1679,7 @@ void GlyphShapeItem::PopulateGlyphGeometries()
 std::vector<GlyphClusterSection> GlyphShapeItem::MakeClusterSections()
 {
   const hb_glyph_info_t *glyphInfos =
-      hb_buffer_get_glyph_infos(harfbuzz_buffer.get(), nullptr);
+      hb_buffer_get_glyph_infos(harfbuzz_buffer, nullptr);
   using BufferPair = std::pair<std::uint32_t, const GlyphGeometry *>;
   std::vector<BufferPair> bufferPairs{};
   for (std::size_t i{}; i < glyph_geometries.size(); ++i)
@@ -1763,15 +1761,12 @@ const FT_Glyph_Metrics &AppState::GetFtMetricsForCodepoint(FT_ULong codepoint)
 
 bool GlyphShapeItem::ReshapeText()
 {
-  if (not harfbuzz_buffer)
-    harfbuzz_buffer = UniqueHarfbuzzBuffer{hb_buffer_create()};
-  else
-    hb_buffer_reset(harfbuzz_buffer.get());
-  hb_buffer_add_utf8(harfbuzz_buffer.get(), shape_str.data(),
+  hb_buffer_reset(harfbuzz_buffer);
+  hb_buffer_add_utf8(harfbuzz_buffer, shape_str.data(),
                      static_cast<int>(shape_str.size()), 0,
                      static_cast<int>(shape_str.size()));
-  hb_buffer_guess_segment_properties(harfbuzz_buffer.get());
-  hb_shape(app->harfbuzz_font, harfbuzz_buffer.get(), nullptr, 0);
+  hb_buffer_guess_segment_properties(harfbuzz_buffer);
+  hb_shape(app->harfbuzz_font, harfbuzz_buffer, nullptr, 0);
   codepoint_infos = {std::from_range, EmitCodepointInfo(shape_str)};
   glyph_steps = {std::from_range, EmitGlyphSteps()};
   return VerifyAtlasCache();
@@ -1859,10 +1854,12 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
   app->Instantiate(globalFTLibrary);
 
   app->caption_one = std::addressof(app->shape_items.emplace_back(app));
+  app->caption_one->Instantiate();
   app->caption_one->shape_str = "Hello figure kerning Text";
   app->caption_one->ReshapeText();
 
   app->caption_two = std::addressof(app->shape_items.emplace_back(app));
+  app->caption_two->Instantiate();
   app->caption_two->shape_str = "The quick brown fox jumps over the lazy dog.";
   app->caption_two->ReshapeText();
 
@@ -1885,6 +1882,8 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
 void SDL_AppQuit(void *appstate, SDL_AppResult result)
 {
   AppState *app = static_cast<AppState *>(appstate);
+  for (GlyphShapeItem &shape_item : app->shape_items)
+    shape_item.Demolish();
   std::destroy_at(app);
   app->Demolish();
   std::allocator<AppState> allocator{};
