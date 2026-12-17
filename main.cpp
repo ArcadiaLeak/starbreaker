@@ -35,12 +35,6 @@ struct DifferenceBlendArea
 
 static FT_Library globalFTLibrary = nullptr;
 
-struct FreetypeFaceDeleter
-{
-  void operator()(FT_Face freetypeFace) const { FT_Done_Face(freetypeFace); }
-};
-using UniqueFreetypeFace = std::unique_ptr<FT_FaceRec, FreetypeFaceDeleter>;
-
 struct FreetypeGlyphDeleter
 {
   void operator()(FT_Glyph freetypeGlyph) const;
@@ -51,21 +45,11 @@ void FreetypeGlyphDeleter::operator()(FT_Glyph freetypeGlyph) const
   FT_Done_Glyph(freetypeGlyph);
 }
 
-FT_BitmapGlyph AsBitmapGlyph(FT_Glyph freetypeGlyph)
+FT_BitmapGlyph AsBitmapGlyph(FT_Glyph ftglyph)
 {
-  if (freetypeGlyph->format != FT_GLYPH_FORMAT_BITMAP)
-    throw std::runtime_error{"Unexpected FT_Glyph format!"};
-  return reinterpret_cast<FT_BitmapGlyph>(freetypeGlyph);
-}
-
-struct HarfbuzzFontDeleter
-{
-  void operator()(hb_font_t *harfbuzzFont) const;
-};
-using UniqueHarfbuzzFont = std::unique_ptr<hb_font_t, HarfbuzzFontDeleter>;
-void HarfbuzzFontDeleter::operator()(hb_font_t *harfbuzzFont) const
-{
-  hb_font_destroy(harfbuzzFont);
+  if (ftglyph->format != FT_GLYPH_FORMAT_BITMAP)
+    std::terminate();
+  return reinterpret_cast<FT_BitmapGlyph>(ftglyph);
 }
 
 struct HarfbuzzBufferDeleter
@@ -79,18 +63,24 @@ void HarfbuzzBufferDeleter::operator()(hb_buffer_t *harfbuzzBuffer) const
   hb_buffer_destroy(harfbuzzBuffer);
 }
 
-UniqueHarfbuzzFont CreateHarfbuzzFont(FT_Library library, const char *filepath,
-                                      FT_F26Dot6 fontsize, float displayScale)
+hb_font_t *CreateHarfbuzzFont(FT_Library library, const char *filepath,
+                              FT_F26Dot6 fontsize, float display_scale)
 {
-  UniqueFreetypeFace face{};
-  FT_Face facePtr{};
-  if (FT_New_Face(library, filepath, 0, &facePtr))
-    throw std::runtime_error{"FT_New_Face failed!"};
-  face.reset(facePtr);
-  FT_UInt fontDPI = static_cast<FT_UInt>(96.0f * displayScale);
-  if (FT_Set_Char_Size(face.get(), 0, fontsize, fontDPI, fontDPI))
-    throw std::runtime_error{"FT_Set_Char_Size failed!"};
-  return UniqueHarfbuzzFont{hb_ft_font_create_referenced(face.get())};
+  FT_Face ftface{};
+  if (FT_New_Face(library, filepath, 0, &ftface))
+    std::terminate();
+  FT_UInt fontdpi = static_cast<FT_UInt>(96.0f * display_scale);
+  if (not FT_Set_Char_Size(ftface, 0, fontsize, fontdpi, fontdpi))
+  {
+    hb_font_t *hbfont = hb_ft_font_create_referenced(ftface);
+    FT_Done_Face(ftface);
+    return hbfont;
+  }
+  else
+  {
+    FT_Done_Face(ftface);
+    std::terminate();
+  }
 }
 
 struct GPUDeviceDeleter
@@ -105,7 +95,7 @@ void GPUDeviceDeleter::operator()(SDL_GPUDevice *device) const
   SDL_DestroyGPUDevice(device);
 }
 
-UniqueGPUDevice CreateGPUDevice()
+std::optional<UniqueGPUDevice> CreateGPUDevice()
 {
   SDL_GPUVulkanOptions vulkan_options{};
   vulkan_options.vulkan_api_version = VK_API_VERSION_1_3;
@@ -124,7 +114,7 @@ UniqueGPUDevice CreateGPUDevice()
   SDL_DestroyProperties(device_props);
 
   if (not device)
-    throw std::runtime_error{"Failed to create GPU device!"};
+    return std::nullopt;
   return UniqueGPUDevice{device};
 }
 
@@ -141,15 +131,13 @@ void WindowDeleter::operator()(SDL_Window *window) const
   SDL_DestroyWindow(window);
 }
 
-UniqueWindow CreateWindow(const char *title, int width, int height)
+std::optional<UniqueWindow> CreateWindow(const char *title, int width,
+                                         int height)
 {
   SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
   SDL_Window *window = SDL_CreateWindow(title, width, height, flags);
   if (not window)
-  {
-    std::string errorMsg{"SDL_CreateWindow failed: "};
-    throw std::runtime_error{errorMsg + SDL_GetError()};
-  }
+    return std::nullopt;
   return UniqueWindow{window};
 }
 
@@ -1092,7 +1080,7 @@ void *GPUTransferBufferPool::Allocate(SDL_GPUDevice *device,
 
 struct AppState
 {
-  UniqueHarfbuzzFont harfbuzz_font;
+  hb_font_t *harfbuzz_font;
 
   UniqueWindow main_window;
   UniqueWindowForGPUDevice main_window_for_gpu_device;
@@ -1142,15 +1130,18 @@ struct AppState
   SDL_AppResult HandleEvent(SDL_Event *event) noexcept;
 
   void Instantiate(FT_Library library);
+  void Disembody();
+
   void RecordGPUCopies(SDL_GPUCommandBuffer *command_buffer);
   void RecordGPURender(SDL_GPUCommandBuffer *command_buffer);
 };
 
 void AppState::Instantiate(FT_Library library)
 {
-  gpu_device = CreateGPUDevice();
+  gpu_device = CreateGPUDevice().value();
   main_window = CreateWindow("Hello GPU", static_cast<int>(INITIAL_WINDOW_W),
-                             static_cast<int>(INITIAL_WINDOW_H));
+                             static_cast<int>(INITIAL_WINDOW_H))
+                    .value();
   SetWindowMinimumSize(main_window.get(), static_cast<int>(INITIAL_WINDOW_W),
                        static_cast<int>(INITIAL_WINDOW_H));
   main_window_for_gpu_device =
@@ -1158,7 +1149,7 @@ void AppState::Instantiate(FT_Library library)
 
   harfbuzz_font = CreateHarfbuzzFont(library, "assets/DejaVuSans.ttf", 10 * 64,
                                      getWindowDisplayScale(main_window.get()));
-  hb_ft_font_set_load_flags(harfbuzz_font.get(),
+  hb_ft_font_set_load_flags(harfbuzz_font,
                             FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT);
   const FT_Glyph_Metrics &haitch_metrics = GetFtMetricsForCodepoint(72);
   haitch_height = static_cast<double>(haitch_metrics.height) / 64.0;
@@ -1180,6 +1171,12 @@ void AppState::Instantiate(FT_Library library)
       gpu_device.get(), swapchain_texture_format);
 
   transfer_pool.Instantiate(gpu_device.get());
+}
+
+void AppState::Disembody()
+{
+  if (harfbuzz_font)
+    hb_font_destroy(harfbuzz_font);
 }
 
 void AppState::RecordGPUCopies(SDL_GPUCommandBuffer *command_buffer)
@@ -1601,7 +1598,7 @@ bool GlyphShapeItem::VerifyAtlasCache()
     const FT_Bitmap &bitmap = AsBitmapGlyph(ftglyph.get())->bitmap;
     if (bitmap.width == 0 || bitmap.rows == 0)
       continue;
-    FT_Face ftface = hb_ft_font_get_ft_face(app->harfbuzz_font.get());
+    FT_Face ftface = hb_ft_font_get_ft_face(app->harfbuzz_font);
 
     GlyphAtlasItem &atlas_item = app->atlas_items.emplace_back();
     atlas_item.cache_label = atlas_label;
@@ -1660,9 +1657,9 @@ GlyphShapeItem::MeasureText(std::pair<std::uint32_t, double> start,
     double clusterR = std::get<0>(final_geometry->bbox) + final_geometry->w;
     if (first_geometry->atlas_item)
     {
-      FT_BitmapGlyph bitmapGlyph =
+      FT_BitmapGlyph bitmap_glyph =
           AsBitmapGlyph(first_geometry->atlas_item->ftglyph.get());
-      clusterL -= std::max(static_cast<double>(bitmapGlyph->left), 0.0);
+      clusterL -= std::max(static_cast<double>(bitmap_glyph->left), 0.0);
     }
     double clusterT{MAX_SAFE_INTEGER};
     for (const GlyphGeometry &geometry : clusterSection.geometries)
@@ -1813,7 +1810,7 @@ std::vector<GlyphClusterSection> GlyphShapeItem::MakeClusterSections()
 UniqueFreetypeGlyph AppState::GetFtGlyph(hb_codepoint_t glyphid, int phase)
 {
   FT_Error errcode{};
-  FT_Face face = hb_ft_font_get_ft_face(harfbuzz_font.get());
+  FT_Face face = hb_ft_font_get_ft_face(harfbuzz_font);
   errcode =
       FT_Load_Glyph(face, glyphid, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT);
   if (errcode)
@@ -1841,7 +1838,7 @@ UniqueFreetypeGlyph AppState::GetFtGlyph(hb_codepoint_t glyphid, int phase)
 const FT_Glyph_Metrics &AppState::GetFtMetricsForCodepoint(FT_ULong codepoint)
 {
   FT_Error errcode{};
-  FT_Face face = hb_ft_font_get_ft_face(harfbuzz_font.get());
+  FT_Face face = hb_ft_font_get_ft_face(harfbuzz_font);
   errcode = FT_Load_Char(face, codepoint, FT_LOAD_DEFAULT | FT_LOAD_NO_SCALE);
   if (errcode)
   {
@@ -1861,7 +1858,7 @@ bool GlyphShapeItem::ReshapeText()
                      static_cast<int>(shape_str.size()), 0,
                      static_cast<int>(shape_str.size()));
   hb_buffer_guess_segment_properties(harfbuzz_buffer.get());
-  hb_shape(app->harfbuzz_font.get(), harfbuzz_buffer.get(), nullptr, 0);
+  hb_shape(app->harfbuzz_font, harfbuzz_buffer.get(), nullptr, 0);
   codepoint_infos = {std::from_range, EmitCodepointInfo(shape_str)};
   glyph_steps = {std::from_range, EmitGlyphSteps()};
   return VerifyAtlasCache();
@@ -1982,6 +1979,7 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
 void SDL_AppQuit(void *appstate, SDL_AppResult result)
 {
   AppState *app = static_cast<AppState *>(appstate);
+  app->Disembody();
   delete app;
   if (globalFTLibrary)
   {
