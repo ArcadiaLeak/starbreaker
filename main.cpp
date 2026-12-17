@@ -865,7 +865,7 @@ struct GPUTransferBufferPool
   static constexpr std::uint32_t TRANSFER_CAPACITY = 8 * 1024 * 1024;
   static constexpr std::int64_t PERSISTENT_POOL_LIMIT = 3;
 
-  std::array<UniqueGPUTransferBuffer, PERSISTENT_POOL_LIMIT> persistent_pool;
+  std::array<SDL_GPUTransferBuffer *, PERSISTENT_POOL_LIMIT> persistent_pool;
   std::vector<UniqueGPUTransferBuffer> dynamic_pool;
 
   std::size_t current_block_offset = 0;
@@ -873,6 +873,7 @@ struct GPUTransferBufferPool
   UniqueGPUMappedBuffer current_block;
 
   void Instantiate(SDL_GPUDevice *device);
+  void Demolish(SDL_GPUDevice *device);
   void Clear();
 
   void *Allocate(SDL_GPUDevice *device, std::uint32_t desired_size);
@@ -883,8 +884,18 @@ struct GPUTransferBufferPool
 
 void GPUTransferBufferPool::Instantiate(SDL_GPUDevice *device)
 {
-  for (UniqueGPUTransferBuffer &transfer_block : persistent_pool)
-    transfer_block = CreateGPUTransferBuffer(device, TRANSFER_CAPACITY);
+  for (SDL_GPUTransferBuffer *&transfer_block : persistent_pool)
+    transfer_block =
+        CreateGPUTransferBuffer(device, TRANSFER_CAPACITY).release();
+}
+
+void GPUTransferBufferPool::Demolish(SDL_GPUDevice *device)
+{
+  for (SDL_GPUTransferBuffer *&transfer_block : persistent_pool)
+  {
+    SDL_ReleaseGPUTransferBuffer(device, transfer_block);
+    transfer_block = nullptr;
+  }
 }
 
 SDL_GPUTransferBuffer *
@@ -897,7 +908,7 @@ GPUTransferBufferPool::GetBufferByIndex(std::int64_t block_idx)
   }
   std::uint32_t persistent_idx =
       static_cast<std::uint32_t>(block_idx + PERSISTENT_POOL_LIMIT);
-  return persistent_pool[persistent_idx].get();
+  return persistent_pool[persistent_idx];
 }
 
 SDL_GPUTransferBufferLocation GPUTransferBufferPool::GetTransferBufferLocation()
@@ -950,7 +961,7 @@ void *GPUTransferBufferPool::Allocate(SDL_GPUDevice *device,
   {
     const auto &persistent_block = persistent_pool[static_cast<std::uint32_t>(
         ++current_block_idx + PERSISTENT_POOL_LIMIT)];
-    current_block = MapGPUTransferBuffer(device, persistent_block.get(), true);
+    current_block = MapGPUTransferBuffer(device, persistent_block, true);
     current_block_offset = desired_size;
     return current_block.get();
   }
@@ -1882,6 +1893,7 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
 void SDL_AppQuit(void *appstate, SDL_AppResult result)
 {
   AppState *app = static_cast<AppState *>(appstate);
+  app->transfer_pool.Demolish(app->gpu_device.sdl_ptr);
   for (GlyphShapeItem &shape_item : app->shape_items)
     shape_item.Demolish();
   std::destroy_at(app);
