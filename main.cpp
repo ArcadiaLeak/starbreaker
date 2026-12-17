@@ -99,30 +99,21 @@ float GetWindowDisplayScale(SDL_Window *window)
 {
   float scale = SDL_GetWindowDisplayScale(window);
   if (scale == 0.0f)
-  {
-    std::string errorMsg{"SDL_GetWindowDisplayScale failed: "};
-    throw std::runtime_error{errorMsg + SDL_GetError()};
-  }
+    std::terminate();
   return scale;
 }
 
 void SetWindowMinimumSize(SDL_Window *window, int minW, int minH)
 {
   if (not SDL_SetWindowMinimumSize(window, minW, minH))
-  {
-    std::string errorMsg{"SDL_SetWindowMinimumSize failed: "};
-    throw std::runtime_error{errorMsg + SDL_GetError()};
-  }
+    std::terminate();
 }
 
 std::array<int, 2> GetWindowSizeInPixels(SDL_Window *window)
 {
   int windowW{}, windowH{};
   if (not SDL_GetWindowSizeInPixels(window, &windowW, &windowH))
-  {
-    std::string errorMsg{"SDL_GetWindowSizeInPixels failed: "};
-    throw std::runtime_error{errorMsg + SDL_GetError()};
-  }
+    std::terminate();
   return {windowW, windowH};
 }
 
@@ -137,9 +128,7 @@ UniqueFileContent LoadFile(const char *filepath, size_t *datasize)
   void *fileContent = SDL_LoadFile(filepath, datasize);
   if (fileContent)
     return UniqueFileContent{fileContent};
-  std::string errorMsg =
-      std::format("Failed to load file: {}. {}", filepath, SDL_GetError());
-  throw std::runtime_error{std::move(errorMsg)};
+  std::terminate();
 }
 
 struct GPUShaderDeleter
@@ -180,10 +169,7 @@ UniqueGPUShader CreateGPUShader(SDL_GPUDevice *device,
 {
   SDL_GPUShader *shader = SDL_CreateGPUShader(device, &createInfo);
   if (not shader)
-  {
-    std::string errorMsg{"SDL_CreateGPUShader failed: "};
-    throw std::runtime_error{errorMsg + SDL_GetError()};
-  }
+    std::terminate();
   return UniqueGPUShader{shader, GPUShaderDeleter{device}};
 }
 
@@ -210,10 +196,7 @@ UniqueGPUSampler CreateCommonGPUSampler(SDL_GPUDevice *device)
 
   SDL_GPUSampler *sampler = SDL_CreateGPUSampler(device, &samplerInfo);
   if (not sampler)
-  {
-    std::string errorMsg{"SDL_CreateGPUSampler failed: "};
-    throw std::runtime_error{errorMsg + SDL_GetError()};
-  }
+    std::terminate();
   return UniqueGPUSampler{sampler, GPUSamplerDeleter{device}};
 }
 
@@ -249,10 +232,7 @@ UniqueGPUTexture CreateGPUTexture(SDL_GPUDevice *device,
   textureInfo.sample_count = SDL_GPU_SAMPLECOUNT_1;
   SDL_GPUTexture *texture = SDL_CreateGPUTexture(device, &textureInfo);
   if (not texture)
-  {
-    std::string errorMsg{"SDL_CreateGPUTexture failed: "};
-    throw std::runtime_error{errorMsg + SDL_GetError()};
-  }
+    std::terminate();
   return {texture, GPUTextureDeleter{device}};
 }
 
@@ -290,10 +270,7 @@ UniqueGPUTransferBuffer CreateGPUTransferBuffer(SDL_GPUDevice *device,
   SDL_GPUTransferBuffer *transferBuffer =
       SDL_CreateGPUTransferBuffer(device, &bufferInfo);
   if (not transferBuffer)
-  {
-    std::string errorMsg{"SDL_CreateGPUTransferBuffer failed: "};
-    throw std::runtime_error{errorMsg + SDL_GetError()};
-  }
+    std::terminate();
   return UniqueGPUTransferBuffer{transferBuffer,
                                  GPUTransferBufferDeleter{device}};
 }
@@ -304,10 +281,7 @@ MapGPUTransferBuffer(SDL_GPUDevice *device,
 {
   void *mappedBuffer = SDL_MapGPUTransferBuffer(device, transferBuffer, cycle);
   if (not mappedBuffer)
-  {
-    std::string errorMsg{"SDL_MapGPUTransferBuffer failed: "};
-    throw std::runtime_error{errorMsg + SDL_GetError()};
-  }
+    std::terminate();
   return UniqueGPUMappedBuffer{
       mappedBuffer, GPUTransferBufferUnmapper{device, transferBuffer}};
 }
@@ -328,10 +302,7 @@ UniqueGPUBuffer CreateGPUBuffer(SDL_GPUDevice *device,
 {
   SDL_GPUBuffer *buffer = SDL_CreateGPUBuffer(device, createInfo);
   if (not buffer)
-  {
-    std::string errorMsg{"SDL_CreateGPUBuffer failed: "};
-    throw std::runtime_error{errorMsg + SDL_GetError()};
-  }
+    std::terminate();
   return UniqueGPUBuffer{buffer, GPUBufferDeleter{device}};
 }
 
@@ -355,10 +326,7 @@ CreateGPUGraphicsPipeline(SDL_GPUDevice *device,
   SDL_GPUGraphicsPipeline *pipeline =
       SDL_CreateGPUGraphicsPipeline(device, pipelineInfo);
   if (not pipeline)
-  {
-    std::string errorMsg{"SDL_CreateGPUGraphicsPipeline failed: "};
-    throw std::runtime_error{errorMsg + SDL_GetError()};
-  }
+    std::terminate();
   return UniqueGPUGraphicsPipeline{pipeline,
                                    GPUGraphicsPipelineDeleter{device}};
 }
@@ -612,10 +580,7 @@ CreateGPUComputePipeline(SDL_GPUDevice *device,
   SDL_GPUComputePipeline *pipeline =
       SDL_CreateGPUComputePipeline(device, pipelineInfo);
   if (not pipeline)
-  {
-    std::string errorMsg{"SDL_CreateGPUComputePipeline failed: "};
-    throw std::runtime_error{errorMsg + SDL_GetError()};
-  }
+    std::terminate();
   return UniqueGPUComputePipeline{pipeline, GPUComputePipelineDeleter{device}};
 }
 
@@ -664,10 +629,7 @@ EngagedGPUCommandBuffer AcquireGPUCommandBuffer(SDL_GPUDevice *device)
 {
   SDL_GPUCommandBuffer *command_buf = SDL_AcquireGPUCommandBuffer(device);
   if (not command_buf)
-  {
-    std::string errorMsg{"SDL_AcquireGPUCommandBuffer failed: "};
-    throw std::runtime_error{errorMsg + SDL_GetError()};
-  }
+    std::terminate();
   return EngagedGPUCommandBuffer{command_buf};
 }
 
@@ -699,10 +661,7 @@ WaitAndAcquireGPUSwapchainTexture(SDL_GPUCommandBuffer *command_buf,
   SDL_GPUTexture *texture{};
   if (not SDL_WaitAndAcquireGPUSwapchainTexture(command_buf, window, &texture,
                                                 texture_w, texture_h))
-  {
-    std::string errorMsg{"SDL_WaitAndAcquireGPUSwapchainTexture failed: "};
-    throw std::runtime_error{errorMsg + SDL_GetError()};
-  }
+    std::terminate();
   return texture;
 }
 
@@ -748,10 +707,7 @@ UniqueUText UTextOpenUTF8(std::string_view strView)
   UErrorCode status{U_ZERO_ERROR};
   UText *textPtr = utext_openUTF8(nullptr, strView.data(), textLen, &status);
   if (U_FAILURE(status))
-  {
-    std::string errorMsg{"utext_openUTF8 failed: "};
-    throw std::runtime_error{errorMsg + u_errorName(status)};
-  }
+    std::terminate();
   return UniqueUText{textPtr};
 }
 
@@ -1396,26 +1352,18 @@ void GPURenderSequencer::BlendSelectedAreas()
 
 SDL_AppResult AppState::Iterate() noexcept
 {
-  try
+  if (selection_areas_modified && not selection_areas.empty())
   {
-    if (selection_areas_modified && not selection_areas.empty())
-    {
-      ReflowSelections();
-      selection_areas_modified = false;
-    }
-    transfer_pool.current_block = nullptr;
-    EngagedGPUCommandBuffer command_buffer =
-        AcquireGPUCommandBuffer(gpu_device.sdl_ptr);
-    RecordGPUCopies(command_buffer.get());
-    RecordGPURender(command_buffer.get());
-    transfer_pool.Clear();
-    return SDL_APP_CONTINUE;
+    ReflowSelections();
+    selection_areas_modified = false;
   }
-  catch (const std::runtime_error &e)
-  {
-    SDL_Log("[AppIterate] %s", e.what());
-    return SDL_APP_FAILURE;
-  }
+  transfer_pool.current_block = nullptr;
+  EngagedGPUCommandBuffer command_buffer =
+      AcquireGPUCommandBuffer(gpu_device.sdl_ptr);
+  RecordGPUCopies(command_buffer.get());
+  RecordGPURender(command_buffer.get());
+  transfer_pool.Clear();
+  return SDL_APP_CONTINUE;
 }
 
 std::array<double, 4> GlyphShapeItem::GetBoundingBox() const noexcept
@@ -1791,24 +1739,15 @@ UniqueFreetypeGlyph AppState::GetFtGlyph(hb_codepoint_t glyphid, int phase)
   errcode =
       FT_Load_Glyph(face, glyphid, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT);
   if (errcode)
-  {
-    std::string errorMsg{"FT_Load_Glyph failed for glyph: "};
-    throw std::runtime_error{errorMsg + std::to_string(glyphid)};
-  }
+    std::terminate();
   FT_Glyph glyph{};
   errcode = FT_Get_Glyph(face->glyph, &glyph);
   if (errcode)
-  {
-    std::string errorMsg{"FT_Get_Glyph failed for glyph: "};
-    throw std::runtime_error{errorMsg + std::to_string(glyphid)};
-  }
+    std::terminate();
   const FT_Vector origin{static_cast<FT_Pos>(phase) * 16, 0};
   errcode = FT_Glyph_To_Bitmap(&glyph, FT_RENDER_MODE_NORMAL, &origin, 1);
   if (errcode)
-  {
-    std::string errorMsg{"FT_Glyph_To_Bitmap failed for glyph: "};
-    throw std::runtime_error{errorMsg + std::to_string(glyphid)};
-  }
+    std::terminate();
   return UniqueFreetypeGlyph{glyph};
 }
 
@@ -1818,10 +1757,7 @@ const FT_Glyph_Metrics &AppState::GetFtMetricsForCodepoint(FT_ULong codepoint)
   FT_Face face = hb_ft_font_get_ft_face(harfbuzz_font);
   errcode = FT_Load_Char(face, codepoint, FT_LOAD_DEFAULT | FT_LOAD_NO_SCALE);
   if (errcode)
-  {
-    std::string errorMsg{"FT_Load_Char failed for glyph: "};
-    throw std::runtime_error{errorMsg + std::to_string(codepoint)};
-  }
+    std::terminate();
   return face->glyph->metrics;
 }
 
@@ -1916,48 +1852,43 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
     SDL_Log("FT_Init_FreeType failed!");
     return SDL_APP_FAILURE;
   }
-  try
-  {
-    AppState *app = new AppState{};
-    *appstate = app;
-    app->Instantiate(globalFTLibrary);
+  std::allocator<AppState> allocator{};
+  AppState *app = allocator.allocate(1);
+  std::construct_at(app);
+  *appstate = app;
+  app->Instantiate(globalFTLibrary);
 
-    app->caption_one = std::addressof(app->shape_items.emplace_back(app));
-    app->caption_one->shape_str = "Hello figure kerning Text";
-    app->caption_one->ReshapeText();
+  app->caption_one = std::addressof(app->shape_items.emplace_back(app));
+  app->caption_one->shape_str = "Hello figure kerning Text";
+  app->caption_one->ReshapeText();
 
-    app->caption_two = std::addressof(app->shape_items.emplace_back(app));
-    app->caption_two->shape_str =
-        "The quick brown fox jumps over the lazy dog.";
-    app->caption_two->ReshapeText();
+  app->caption_two = std::addressof(app->shape_items.emplace_back(app));
+  app->caption_two->shape_str = "The quick brown fox jumps over the lazy dog.";
+  app->caption_two->ReshapeText();
 
-    for (GlyphShapeItem &shape_item : app->shape_items)
-      shape_item.ReflowText();
+  for (GlyphShapeItem &shape_item : app->shape_items)
+    shape_item.ReflowText();
 
-    auto [windowW, windowH] = GetWindowSizeInPixels(app->main_window);
-    app->caption_one->translate_x = 0.5 * static_cast<double>(windowW) -
-                                    0.5 * app->caption_one->GetMeasuredW();
-    app->caption_one->translate_y = 5.0 / 12.0 * static_cast<double>(windowH) -
-                                    0.5 * app->caption_one->GetMeasuredH();
-    app->caption_two->translate_x = 0.5 * static_cast<double>(windowW) -
-                                    0.5 * app->caption_two->GetMeasuredW();
-    app->caption_two->translate_y = 7.0 / 12.0 * static_cast<double>(windowH) -
-                                    0.5 * app->caption_two->GetMeasuredH();
+  auto [windowW, windowH] = GetWindowSizeInPixels(app->main_window);
+  app->caption_one->translate_x = 0.5 * static_cast<double>(windowW) -
+                                  0.5 * app->caption_one->GetMeasuredW();
+  app->caption_one->translate_y = 5.0 / 12.0 * static_cast<double>(windowH) -
+                                  0.5 * app->caption_one->GetMeasuredH();
+  app->caption_two->translate_x = 0.5 * static_cast<double>(windowW) -
+                                  0.5 * app->caption_two->GetMeasuredW();
+  app->caption_two->translate_y = 7.0 / 12.0 * static_cast<double>(windowH) -
+                                  0.5 * app->caption_two->GetMeasuredH();
 
-    return SDL_APP_CONTINUE;
-  }
-  catch (const std::runtime_error &e)
-  {
-    SDL_Log("[AppInit] %s", e.what());
-    return SDL_APP_FAILURE;
-  }
+  return SDL_APP_CONTINUE;
 }
 
 void SDL_AppQuit(void *appstate, SDL_AppResult result)
 {
   AppState *app = static_cast<AppState *>(appstate);
+  std::destroy_at(app);
   app->Demolish();
-  delete app;
+  std::allocator<AppState> allocator{};
+  allocator.deallocate(app, 1);
   if (globalFTLibrary)
   {
     FT_Done_FreeType(globalFTLibrary);
