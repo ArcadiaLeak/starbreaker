@@ -83,19 +83,7 @@ hb_font_t *CreateHarfbuzzFont(FT_Library library, const char *filepath,
   }
 }
 
-struct GPUDeviceDeleter
-{
-  void operator()(SDL_GPUDevice *device) const;
-};
-using UniqueGPUDevice = std::unique_ptr<SDL_GPUDevice, GPUDeviceDeleter>;
-void GPUDeviceDeleter::operator()(SDL_GPUDevice *device) const
-{
-  if (not SDL_WaitForGPUIdle(device))
-    SDL_Log("SDL_WaitForGPUIdle failed: %s", SDL_GetError());
-  SDL_DestroyGPUDevice(device);
-}
-
-std::optional<UniqueGPUDevice> CreateGPUDevice()
+SDL_GPUDevice *CreateGPUDevice()
 {
   SDL_GPUVulkanOptions vulkan_options{};
   vulkan_options.vulkan_api_version = VK_API_VERSION_1_3;
@@ -114,8 +102,8 @@ std::optional<UniqueGPUDevice> CreateGPUDevice()
   SDL_DestroyProperties(device_props);
 
   if (not device)
-    return std::nullopt;
-  return UniqueGPUDevice{device};
+    std::terminate();
+  return device;
 }
 
 constexpr double INITIAL_WINDOW_W = 800.0;
@@ -1084,7 +1072,7 @@ struct AppState
 
   UniqueWindow main_window;
   UniqueWindowForGPUDevice main_window_for_gpu_device;
-  UniqueGPUDevice gpu_device;
+  SDL_GPUDevice *gpu_device;
   GPUTransferBufferPool transfer_pool;
 
   std::vector<GlyphAtlasItem *> atlas_by_labels;
@@ -1138,14 +1126,14 @@ struct AppState
 
 void AppState::Instantiate(FT_Library library)
 {
-  gpu_device = CreateGPUDevice().value();
+  gpu_device = CreateGPUDevice();
   main_window = CreateWindow("Hello GPU", static_cast<int>(INITIAL_WINDOW_W),
                              static_cast<int>(INITIAL_WINDOW_H))
                     .value();
   SetWindowMinimumSize(main_window.get(), static_cast<int>(INITIAL_WINDOW_W),
                        static_cast<int>(INITIAL_WINDOW_H));
   main_window_for_gpu_device =
-      ClaimWindowForGPUDevice(gpu_device.get(), main_window.get());
+      ClaimWindowForGPUDevice(gpu_device, main_window.get());
 
   harfbuzz_font = CreateHarfbuzzFont(library, "assets/DejaVuSans.ttf", 10 * 64,
                                      getWindowDisplayScale(main_window.get()));
@@ -1154,27 +1142,35 @@ void AppState::Instantiate(FT_Library library)
   const FT_Glyph_Metrics &haitch_metrics = GetFtMetricsForCodepoint(72);
   haitch_height = static_cast<double>(haitch_metrics.height) / 64.0;
 
-  sampler = CreateCommonGPUSampler(gpu_device.get());
+  sampler = CreateCommonGPUSampler(gpu_device);
 
-  selection_pipeline = CreateSelectionGPUGraphicsPipeline(gpu_device.get());
-  difference_blend_pipeline =
-      CreateDifferenceBlendGPUPipeline(gpu_device.get());
+  selection_pipeline = CreateSelectionGPUGraphicsPipeline(gpu_device);
+  difference_blend_pipeline = CreateDifferenceBlendGPUPipeline(gpu_device);
   offscreen_glyph_pipeline = CreateGlyphGPUGraphicsPipeline(
-      gpu_device.get(), SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
+      gpu_device, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
   SDL_GPUTextureFormat swapchain_texture_format =
-      SDL_GetGPUSwapchainTextureFormat(gpu_device.get(), main_window.get());
-  swapchain_glyph_pipeline = CreateGlyphGPUGraphicsPipeline(
-      gpu_device.get(), swapchain_texture_format);
+      SDL_GetGPUSwapchainTextureFormat(gpu_device, main_window.get());
+  swapchain_glyph_pipeline =
+      CreateGlyphGPUGraphicsPipeline(gpu_device, swapchain_texture_format);
   textured_rect_pipeline = CreateTexturedRectGPUGraphicsPipeline(
-      gpu_device.get(), swapchain_texture_format);
-  solid_rect_pipeline = CreateSolidRectGPUGraphicsPipeline(
-      gpu_device.get(), swapchain_texture_format);
+      gpu_device, swapchain_texture_format);
+  solid_rect_pipeline =
+      CreateSolidRectGPUGraphicsPipeline(gpu_device, swapchain_texture_format);
 
-  transfer_pool.Instantiate(gpu_device.get());
+  transfer_pool.Instantiate(gpu_device);
 }
 
 void AppState::Disembody()
 {
+  if (gpu_device)
+  {
+    if (not SDL_WaitForGPUIdle(gpu_device))
+    {
+      SDL_Log("SDL_WaitForGPUIdle failed: %s", SDL_GetError());
+      std::terminate();
+    }
+    SDL_DestroyGPUDevice(gpu_device);
+  }
   if (harfbuzz_font)
     hb_font_destroy(harfbuzz_font);
 }
@@ -1326,24 +1322,21 @@ void GPURenderSequencer::VerifyStorageTextures()
   offscreen_info.texture_h = app->offscreen_h;
   offscreen_info.usage = SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ |
                          SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
-  app->offscreen_texture =
-      CreateGPUTexture(app->gpu_device.get(), offscreen_info);
+  app->offscreen_texture = CreateGPUTexture(app->gpu_device, offscreen_info);
   GPUTextureCreateInfo selection_info{};
   selection_info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
   selection_info.texture_w = app->offscreen_w;
   selection_info.texture_h = app->offscreen_h;
   selection_info.usage = SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ |
                          SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
-  app->selection_texture =
-      CreateGPUTexture(app->gpu_device.get(), selection_info);
+  app->selection_texture = CreateGPUTexture(app->gpu_device, selection_info);
   GPUTextureCreateInfo processed_info{};
   processed_info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
   processed_info.texture_w = app->offscreen_w;
   processed_info.texture_h = app->offscreen_h;
   processed_info.usage =
       SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE;
-  app->processed_texture =
-      CreateGPUTexture(app->gpu_device.get(), processed_info);
+  app->processed_texture = CreateGPUTexture(app->gpu_device, processed_info);
 }
 
 void GPURenderSequencer::DrawSelectedAreas()
@@ -1428,7 +1421,7 @@ SDL_AppResult AppState::Iterate() noexcept
     }
     transfer_pool.current_block = nullptr;
     EngagedGPUCommandBuffer command_buffer =
-        AcquireGPUCommandBuffer(gpu_device.get());
+        AcquireGPUCommandBuffer(gpu_device);
     RecordGPUCopies(command_buffer.get());
     RecordGPURender(command_buffer.get());
     transfer_pool.Clear();
@@ -1624,7 +1617,7 @@ void GlyphShapeItem::CreateRectInstancesBuffer()
   rect_instances_size = desired_size;
   SDL_GPUBufferCreateInfo buffer_info{.usage = SDL_GPU_BUFFERUSAGE_VERTEX,
                                       .size = rect_instances_size};
-  rect_instances = CreateGPUBuffer(app->gpu_device.get(), &buffer_info);
+  rect_instances = CreateGPUBuffer(app->gpu_device, &buffer_info);
 }
 
 constexpr double MAX_SAFE_INTEGER = std::ldexp(1.0, 53) - 1;
@@ -1902,13 +1895,13 @@ void AppState::VerifySelectionBuffersCapacity(std::uint32_t num_selections)
   selection_rects_bytesize = desired_size;
   SDL_GPUBufferCreateInfo buffer_info{.usage = SDL_GPU_BUFFERUSAGE_VERTEX,
                                       .size = selection_rects_bytesize};
-  selection_rects = CreateGPUBuffer(gpu_device.get(), &buffer_info);
+  selection_rects = CreateGPUBuffer(gpu_device, &buffer_info);
 }
 
 void AppState::WriteSelectionAreasForTransfer()
 {
   RectInstance *selection_transfer = static_cast<RectInstance *>(
-      transfer_pool.Allocate(gpu_device.get(), selection_rects_bytesize));
+      transfer_pool.Allocate(gpu_device, selection_rects_bytesize));
   for (const std::array<double, 4> &selection_area : selection_areas)
   {
     auto [rect_x, rect_y, rect_w, rect_h] = selection_area;
