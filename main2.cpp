@@ -104,7 +104,6 @@ static const xdg_toplevel_listener toplevel_listener = {
     .close = xdg_toplevel_close,
 };
 
-/* --- Registry Listener --- */
 static void registry_global(void *data, wl_registry *registry, uint32_t name,
                             const char *interface, uint32_t version)
 {
@@ -113,21 +112,14 @@ static void registry_global(void *data, wl_registry *registry, uint32_t name,
   {
     state->compositor = static_cast<wl_compositor *>(
         wl_registry_bind(registry, name, &wl_compositor_interface, 4));
+    return;
   }
-  else if (std::strcmp(interface, xdg_wm_base_interface.name) == 0)
+  if (std::strcmp(interface, xdg_wm_base_interface.name) == 0)
   {
     state->wm_base = static_cast<xdg_wm_base *>(
         wl_registry_bind(registry, name, &xdg_wm_base_interface, 1));
-    xdg_wm_base_add_listener(state->wm_base, &wm_base_listener, state);
+    return;
   }
-}
-static void registry_global_remove(void *data, wl_registry *registry,
-                                   uint32_t name)
-{
-}
-static const wl_registry_listener registry_listener = {
-    .global = registry_global,
-    .global_remove = registry_global_remove,
 };
 
 static void configure_wgpu_surface(app_state &state)
@@ -157,6 +149,11 @@ int main(void)
   }
 
   state.registry = wl_display_get_registry(state.display);
+  const wl_registry_listener registry_listener = {
+      .global = registry_global,
+      .global_remove = [](void *data, wl_registry *registry,
+                          uint32_t name) -> void {},
+  };
   wl_registry_add_listener(state.registry, &registry_listener, &state);
   wl_display_roundtrip(state.display);
 
@@ -166,6 +163,7 @@ int main(void)
     state.Cleanup();
     return 1;
   }
+  xdg_wm_base_add_listener(state.wm_base, &wm_base_listener, &state);
 
   /* 2. Create surface and assign the xdg_toplevel role */
   state.surface = wl_compositor_create_surface(state.compositor);
