@@ -31,7 +31,7 @@ struct Application
                             const char *protocol, uint32_t version);
   void ConfigureWgpuSurface();
 
-  int Run();
+  void Run();
   void Cleanup();
 };
 
@@ -131,14 +131,11 @@ void Application::ConfigureWgpuSurface()
   needs_resize = false;
 }
 
-int Application::Run()
+void Application::Run()
 {
   display = wl_display_connect(nullptr);
   if (not display)
-  {
-    std::println(stderr, "Failed to connect to Wayland display");
-    return 1;
-  }
+    std::terminate();
 
   registry = wl_display_get_registry(display);
   auto registry_global = [](void *data, wl_registry *registry, uint32_t name,
@@ -156,12 +153,8 @@ int Application::Run()
   wl_registry_add_listener(registry, &registry_listener, this);
   wl_display_roundtrip(display);
 
-  if (!compositor || !wm_base)
-  {
-    Cleanup();
-    std::println(stderr, "Missing required Wayland globals");
-    return 1;
-  }
+  if (not compositor || not wm_base)
+    std::terminate();
   xdg_wm_base_add_listener(wm_base, &wm_base_listener, this);
 
   /* 2. Create surface and assign the xdg_toplevel role */
@@ -218,12 +211,10 @@ int Application::Run()
               [](WGPURequestAdapterStatus status, WGPUAdapter adapter,
                  WGPUStringView msg, void *u1, void *)
           {
-            auto *req = static_cast<adapter_req *>(u1);
-            if (status == WGPURequestAdapterStatus_Success)
-              req->adapter = adapter;
-            else
-              std::println(stderr, "Adapter error: {}",
-                           std::string_view(msg.data, msg.length));
+            adapter_req *req = static_cast<adapter_req *>(u1);
+            if (status != WGPURequestAdapterStatus_Success)
+              std::terminate();
+            req->adapter = adapter;
             req->done = true;
           },
           .userdata1 = &a_req,
@@ -247,12 +238,10 @@ int Application::Run()
               [](WGPURequestDeviceStatus status, WGPUDevice device,
                  WGPUStringView msg, void *u1, void *)
           {
-            auto *req = static_cast<device_req *>(u1);
-            if (status == WGPURequestDeviceStatus_Success)
-              req->device = device;
-            else
-              std::println(stderr, "Device error: {}",
-                           std::string_view(msg.data, msg.length));
+            device_req *req = static_cast<device_req *>(u1);
+            if (status != WGPURequestDeviceStatus_Success)
+              std::terminate();
+            req->device = device;
             req->done = true;
           },
           .userdata1 = &d_req,
@@ -334,11 +323,11 @@ int Application::Run()
   }
 
   Cleanup();
-  return 0;
 }
 
 int main(void)
 {
   Application app{};
-  return app.Run();
+  app.Run();
+  return 0;
 }
