@@ -5,7 +5,7 @@
 
 import std;
 
-struct app_state
+struct Application
 {
   wl_display *display = nullptr;
   wl_registry *registry = nullptr;
@@ -27,10 +27,30 @@ struct app_state
   bool needs_resize = false;
   bool running = true;
 
+  void HandleRegistryGlobal(wl_registry *registry, uint32_t global_id,
+                            const char *protocol, uint32_t version);
   void Cleanup();
 };
 
-void app_state::Cleanup()
+void Application::HandleRegistryGlobal(wl_registry *registry,
+                                       uint32_t global_id, const char *protocol,
+                                       uint32_t version)
+{
+  if (std::strcmp(protocol, wl_compositor_interface.name) == 0)
+  {
+    compositor = static_cast<wl_compositor *>(
+        wl_registry_bind(registry, global_id, &wl_compositor_interface, 4));
+    return;
+  }
+  if (std::strcmp(protocol, xdg_wm_base_interface.name) == 0)
+  {
+    wm_base = static_cast<xdg_wm_base *>(
+        wl_registry_bind(registry, global_id, &xdg_wm_base_interface, 1));
+    return;
+  }
+}
+
+void Application::Cleanup()
 {
   if (wgpu_surface)
     wgpuSurfaceUnconfigure(wgpu_surface);
@@ -73,7 +93,7 @@ static const xdg_wm_base_listener wm_base_listener = {
 static void xdg_surface_configure(void *data, xdg_surface *xdgsurface,
                                   uint32_t serial)
 {
-  app_state *state = static_cast<app_state *>(data);
+  Application *state = static_cast<Application *>(data);
   xdg_surface_ack_configure(xdgsurface, serial);
   state->configured = true;
 }
@@ -84,7 +104,7 @@ static const xdg_surface_listener xdg_surface_listener = {
 static void xdg_toplevel_configure(void *data, xdg_toplevel *toplevel,
                                    int32_t w, int32_t h, wl_array *states)
 {
-  app_state *state = static_cast<app_state *>(data);
+  Application *state = static_cast<Application *>(data);
   int new_w = w > 0 ? w : 800;
   int new_h = h > 0 ? h : 600;
   if (new_w != state->w || new_h != state->h)
@@ -96,7 +116,7 @@ static void xdg_toplevel_configure(void *data, xdg_toplevel *toplevel,
 }
 static void xdg_toplevel_close(void *data, xdg_toplevel *toplevel)
 {
-  app_state *state = static_cast<app_state *>(data);
+  Application *state = static_cast<Application *>(data);
   state->running = false;
 }
 static const xdg_toplevel_listener toplevel_listener = {
@@ -104,25 +124,7 @@ static const xdg_toplevel_listener toplevel_listener = {
     .close = xdg_toplevel_close,
 };
 
-static void registry_global(void *data, wl_registry *registry, uint32_t name,
-                            const char *interface, uint32_t version)
-{
-  app_state *state = static_cast<app_state *>(data);
-  if (std::strcmp(interface, wl_compositor_interface.name) == 0)
-  {
-    state->compositor = static_cast<wl_compositor *>(
-        wl_registry_bind(registry, name, &wl_compositor_interface, 4));
-    return;
-  }
-  if (std::strcmp(interface, xdg_wm_base_interface.name) == 0)
-  {
-    state->wm_base = static_cast<xdg_wm_base *>(
-        wl_registry_bind(registry, name, &xdg_wm_base_interface, 1));
-    return;
-  }
-};
-
-static void configure_wgpu_surface(app_state &state)
+static void configure_wgpu_surface(Application &state)
 {
   WGPUSurfaceConfiguration config = {
       .device = state.device,
@@ -139,57 +141,63 @@ static void configure_wgpu_surface(app_state &state)
 
 int main(void)
 {
-  app_state state{};
-
-  state.display = wl_display_connect(nullptr);
-  if (!state.display)
+  Application app{};
+  app.display = wl_display_connect(nullptr);
+  if (not app.display)
   {
     std::println(stderr, "Failed to connect to Wayland display");
     return 1;
   }
 
-  state.registry = wl_display_get_registry(state.display);
-  const wl_registry_listener registry_listener = {
-      .global = registry_global,
-      .global_remove = [](void *data, wl_registry *registry,
-                          uint32_t name) -> void {},
-  };
-  wl_registry_add_listener(state.registry, &registry_listener, &state);
-  wl_display_roundtrip(state.display);
-
-  if (!state.compositor || !state.wm_base)
+  app.registry = wl_display_get_registry(app.display);
+  auto registry_global = [](void *data, wl_registry *registry, uint32_t name,
+                            const char *interface, uint32_t version)
   {
+    Application *app = static_cast<Application *>(data);
+    app->HandleRegistryGlobal(registry, name, interface, version);
+  };
+  auto registry_global_remove = [](void *data, wl_registry *registry,
+                                   uint32_t name) -> void {};
+  const wl_registry_listener registry_listener{
+      .global = registry_global,
+      .global_remove = registry_global_remove,
+  };
+  wl_registry_add_listener(app.registry, &registry_listener, &app);
+  wl_display_roundtrip(app.display);
+
+  if (!app.compositor || !app.wm_base)
+  {
+    app.Cleanup();
     std::println(stderr, "Missing required Wayland globals");
-    state.Cleanup();
     return 1;
   }
-  xdg_wm_base_add_listener(state.wm_base, &wm_base_listener, &state);
+  xdg_wm_base_add_listener(app.wm_base, &wm_base_listener, &app);
 
   /* 2. Create surface and assign the xdg_toplevel role */
-  state.surface = wl_compositor_create_surface(state.compositor);
-  state.xdgsurface = xdg_wm_base_get_xdg_surface(state.wm_base, state.surface);
-  xdg_surface_add_listener(state.xdgsurface, &xdg_surface_listener, &state);
+  app.surface = wl_compositor_create_surface(app.compositor);
+  app.xdgsurface = xdg_wm_base_get_xdg_surface(app.wm_base, app.surface);
+  xdg_surface_add_listener(app.xdgsurface, &xdg_surface_listener, &app);
 
-  state.toplevel = xdg_surface_get_toplevel(state.xdgsurface);
-  xdg_toplevel_add_listener(state.toplevel, &toplevel_listener, &state);
-  xdg_toplevel_set_title(state.toplevel, "First Wayland Window");
+  app.toplevel = xdg_surface_get_toplevel(app.xdgsurface);
+  xdg_toplevel_add_listener(app.toplevel, &toplevel_listener, &app);
+  xdg_toplevel_set_title(app.toplevel, "First Wayland Window");
 
   /* 3. Initial empty commit to trigger the compositor's configure event */
-  wl_surface_commit(state.surface);
-  wl_display_roundtrip(state.display);
+  wl_surface_commit(app.surface);
+  wl_display_roundtrip(app.display);
 
   WGPUInstanceDescriptor inst_desc{};
-  state.instance = wgpuCreateInstance(&inst_desc);
+  app.instance = wgpuCreateInstance(&inst_desc);
 
   WGPUSurfaceSourceWaylandSurface wayland_src = {
       .chain = {.sType = WGPUSType_SurfaceSourceWaylandSurface},
-      .display = state.display,
-      .surface = state.surface,
+      .display = app.display,
+      .surface = app.surface,
   };
   WGPUSurfaceDescriptor surf_desc = {
       .nextInChain = &wayland_src.chain,
   };
-  state.wgpu_surface = wgpuInstanceCreateSurface(state.instance, &surf_desc);
+  app.wgpu_surface = wgpuInstanceCreateSurface(app.instance, &surf_desc);
 
   /* Request Adapter */
   struct adapter_req
@@ -199,10 +207,10 @@ int main(void)
   } a_req;
   WGPURequestAdapterOptions adapter_opts = {
       .powerPreference = WGPUPowerPreference_HighPerformance,
-      .compatibleSurface = state.wgpu_surface,
+      .compatibleSurface = app.wgpu_surface,
   };
   wgpuInstanceRequestAdapter(
-      state.instance, &adapter_opts,
+      app.instance, &adapter_opts,
       {
           .mode = WGPUCallbackMode_AllowProcessEvents,
           .callback =
@@ -220,8 +228,8 @@ int main(void)
           .userdata1 = &a_req,
       });
   while (!a_req.done)
-    wgpuInstanceProcessEvents(state.instance);
-  state.adapter = a_req.adapter;
+    wgpuInstanceProcessEvents(app.instance);
+  app.adapter = a_req.adapter;
 
   /* Request Device */
   struct device_req
@@ -231,7 +239,7 @@ int main(void)
   } d_req;
   WGPUDeviceDescriptor dev_desc{};
   wgpuAdapterRequestDevice(
-      state.adapter, &dev_desc,
+      app.adapter, &dev_desc,
       {
           .mode = WGPUCallbackMode_AllowProcessEvents,
           .callback =
@@ -249,84 +257,81 @@ int main(void)
           .userdata1 = &d_req,
       });
   while (!d_req.done)
-    wgpuInstanceProcessEvents(state.instance);
-  state.device = d_req.device;
-  state.queue = wgpuDeviceGetQueue(state.device);
+    wgpuInstanceProcessEvents(app.instance);
+  app.device = d_req.device;
+  app.queue = wgpuDeviceGetQueue(app.device);
 
   /* Query preferred surface format and configure swapchain */
   WGPUSurfaceCapabilities caps{};
-  wgpuSurfaceGetCapabilities(state.wgpu_surface, state.adapter, &caps);
-  state.surface_format = caps.formats[0];
+  wgpuSurfaceGetCapabilities(app.wgpu_surface, app.adapter, &caps);
+  app.surface_format = caps.formats[0];
   wgpuSurfaceCapabilitiesFreeMembers(caps);
 
-  configure_wgpu_surface(state);
+  configure_wgpu_surface(app);
 
   /* 4. Main event loop */
-  while (state.running)
+  while (app.running)
   {
     /* Process all pending Wayland events without blocking */
-    while (wl_display_prepare_read(state.display) != 0)
+    while (wl_display_prepare_read(app.display) != 0)
     {
-      wl_display_dispatch_pending(state.display);
+      wl_display_dispatch_pending(app.display);
     }
-    wl_display_flush(state.display);
+    wl_display_flush(app.display);
 
-    pollfd pfd = {.fd = wl_display_get_fd(state.display), .events = POLLIN};
+    pollfd pfd = {.fd = wl_display_get_fd(app.display), .events = POLLIN};
     if (poll(&pfd, 1, 0) > 0)
-      wl_display_read_events(state.display);
+      wl_display_read_events(app.display);
     else
-      wl_display_cancel_read(state.display);
+      wl_display_cancel_read(app.display);
 
-    wl_display_dispatch_pending(state.display);
+    wl_display_dispatch_pending(app.display);
 
-    if (state.configured)
+    if (not app.configured)
+      continue;
+    if (app.needs_resize)
+      configure_wgpu_surface(app);
+
+    WGPUSurfaceTexture surf_tex{};
+    wgpuSurfaceGetCurrentTexture(app.wgpu_surface, &surf_tex);
+    if (surf_tex.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal &&
+        surf_tex.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal)
     {
-      if (state.needs_resize)
-        configure_wgpu_surface(state);
-
-      WGPUSurfaceTexture surf_tex{};
-      wgpuSurfaceGetCurrentTexture(state.wgpu_surface, &surf_tex);
-      if (surf_tex.status !=
-              WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal &&
-          surf_tex.status !=
-              WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal)
-      {
-        state.needs_resize = true;
-        continue;
-      }
-
-      WGPUTextureView view = wgpuTextureCreateView(surf_tex.texture, nullptr);
-      WGPUCommandEncoder encoder =
-          wgpuDeviceCreateCommandEncoder(state.device, nullptr);
-
-      WGPURenderPassColorAttachment color_att = {
-          .view = view,
-          .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED,
-          .loadOp = WGPULoadOp_Clear,
-          .storeOp = WGPUStoreOp_Store,
-          .clearValue = {0.1, 0.2, 0.4, 1.0},
-      };
-      WGPURenderPassDescriptor pass_desc = {
-          .colorAttachmentCount = 1,
-          .colorAttachments = &color_att,
-      };
-
-      WGPURenderPassEncoder pass =
-          wgpuCommandEncoderBeginRenderPass(encoder, &pass_desc);
-      wgpuRenderPassEncoderEnd(pass);
-      wgpuRenderPassEncoderRelease(pass);
-
-      WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(encoder, nullptr);
-      wgpuQueueSubmit(state.queue, 1, &cmd);
-      wgpuSurfacePresent(state.wgpu_surface);
-
-      wgpuCommandBufferRelease(cmd);
-      wgpuCommandEncoderRelease(encoder);
-      wgpuTextureViewRelease(view);
-      wgpuTextureRelease(surf_tex.texture);
+      app.needs_resize = true;
+      continue;
     }
+
+    WGPUTextureView view = wgpuTextureCreateView(surf_tex.texture, nullptr);
+    WGPUCommandEncoder encoder =
+        wgpuDeviceCreateCommandEncoder(app.device, nullptr);
+
+    WGPURenderPassColorAttachment color_att = {
+        .view = view,
+        .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED,
+        .loadOp = WGPULoadOp_Clear,
+        .storeOp = WGPUStoreOp_Store,
+        .clearValue = {0.1, 0.2, 0.4, 1.0},
+    };
+    WGPURenderPassDescriptor pass_desc = {
+        .colorAttachmentCount = 1,
+        .colorAttachments = &color_att,
+    };
+
+    WGPURenderPassEncoder pass =
+        wgpuCommandEncoderBeginRenderPass(encoder, &pass_desc);
+    wgpuRenderPassEncoderEnd(pass);
+    wgpuRenderPassEncoderRelease(pass);
+
+    WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(encoder, nullptr);
+    wgpuQueueSubmit(app.queue, 1, &cmd);
+    wgpuSurfacePresent(app.wgpu_surface);
+
+    wgpuCommandBufferRelease(cmd);
+    wgpuCommandEncoderRelease(encoder);
+    wgpuTextureViewRelease(view);
+    wgpuTextureRelease(surf_tex.texture);
   }
 
-  state.Cleanup();
+  app.Cleanup();
   return 0;
 }
