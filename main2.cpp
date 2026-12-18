@@ -30,6 +30,7 @@ struct Application
                             const char *protocol, uint32_t version);
 
   void Run();
+  void ProcessEvents();
   void Iterate();
   void Cleanup();
 };
@@ -240,19 +241,27 @@ void Application::Run()
   Cleanup();
 }
 
-void Application::Iterate()
+void Application::ProcessEvents()
 {
-  /* Process all pending Wayland events without blocking */
   while (wl_display_prepare_read(display) != 0)
     wl_display_dispatch_pending(display);
   wl_display_flush(display);
 
-  pollfd pfd = {.fd = wl_display_get_fd(display), .events = POLLIN};
-  if (poll(&pfd, 1, 0) > 0)
+  std::array<pollfd, 1> poll_items{
+      pollfd{.fd = wl_display_get_fd(display), .events = POLLIN}};
+  constexpr int POLL_TIMEOUT_MS = 0;
+
+  if (poll(poll_items.data(), poll_items.size(), POLL_TIMEOUT_MS) > 0)
     wl_display_read_events(display);
   else
     wl_display_cancel_read(display);
+
   wl_display_dispatch_pending(display);
+}
+
+void Application::Iterate()
+{
+  ProcessEvents();
 
   if (w != configured_w || h != configured_h)
   {
