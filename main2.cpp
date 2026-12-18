@@ -286,22 +286,20 @@ void Application::Iterate()
       wgpuTextureCreateView(surface_texture.texture, nullptr);
   WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
 
-  WGPURenderPassColorAttachment color_att = {
-      .view = view,
-      .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED,
-      .loadOp = WGPULoadOp_Clear,
-      .storeOp = WGPUStoreOp_Store,
-      .clearValue = {0.1, 0.2, 0.4, 1.0},
-  };
-  WGPURenderPassDescriptor pass_desc = {
-      .colorAttachmentCount = 1,
-      .colorAttachments = &color_att,
-  };
+  WGPURenderPassColorAttachment color_attachment{};
+  color_attachment.view = view;
+  color_attachment.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
+  color_attachment.loadOp = WGPULoadOp_Clear;
+  color_attachment.storeOp = WGPUStoreOp_Store;
+  color_attachment.clearValue = {0.1, 0.2, 0.4, 1.0};
+  WGPURenderPassDescriptor render_pass_descriptor{};
+  render_pass_descriptor.colorAttachmentCount = 1;
+  render_pass_descriptor.colorAttachments = &color_attachment;
 
-  WGPURenderPassEncoder pass =
-      wgpuCommandEncoderBeginRenderPass(encoder, &pass_desc);
-  wgpuRenderPassEncoderEnd(pass);
-  wgpuRenderPassEncoderRelease(pass);
+  WGPURenderPassEncoder render_pass =
+      wgpuCommandEncoderBeginRenderPass(encoder, &render_pass_descriptor);
+  wgpuRenderPassEncoderEnd(render_pass);
+  wgpuRenderPassEncoderRelease(render_pass);
 
   WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(encoder, nullptr);
   wgpuQueueSubmit(queue, 1, &cmd);
