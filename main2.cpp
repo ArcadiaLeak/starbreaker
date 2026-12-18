@@ -180,7 +180,12 @@ void Application::Run()
   wl_surface_commit(surface);
   wl_display_roundtrip(display);
 
-  WGPUInstanceDescriptor inst_desc{};
+  std::array<WGPUInstanceFeatureName, 1> features{
+      WGPUInstanceFeatureName_TimedWaitAny};
+  WGPUInstanceDescriptor inst_desc{
+      .requiredFeatureCount = features.size(),
+      .requiredFeatures = features.data(),
+  };
   instance = wgpuCreateInstance(&inst_desc);
 
   WGPUSurfaceSourceWaylandSurface wayland_src = {
@@ -193,35 +198,28 @@ void Application::Run()
   };
   wgpu_surface = wgpuInstanceCreateSurface(instance, &surf_desc);
 
-  /* Request Adapter */
-  struct adapter_req
-  {
-    WGPUAdapter adapter = nullptr;
-    bool done = false;
-  } a_req;
-  WGPURequestAdapterOptions adapter_opts = {
+  WGPURequestAdapterOptions adapter_opts{
       .powerPreference = WGPUPowerPreference_HighPerformance,
       .compatibleSurface = wgpu_surface,
   };
-  wgpuInstanceRequestAdapter(
-      instance, &adapter_opts,
-      {
-          .mode = WGPUCallbackMode_AllowProcessEvents,
-          .callback =
-              [](WGPURequestAdapterStatus status, WGPUAdapter adapter,
-                 WGPUStringView msg, void *u1, void *)
-          {
-            adapter_req *req = static_cast<adapter_req *>(u1);
-            if (status != WGPURequestAdapterStatus_Success)
-              std::terminate();
-            req->adapter = adapter;
-            req->done = true;
-          },
-          .userdata1 = &a_req,
-      });
-  while (!a_req.done)
-    wgpuInstanceProcessEvents(instance);
-  adapter = a_req.adapter;
+  auto adapter_callback = [](WGPURequestAdapterStatus status,
+                             WGPUAdapter adapter, WGPUStringView, void *u1,
+                             void *)
+  {
+    if (status != WGPURequestAdapterStatus_Success)
+      return;
+    WGPUAdapter *out_adapter = static_cast<WGPUAdapter *>(u1);
+    *out_adapter = adapter;
+  };
+  WGPURequestAdapterCallbackInfo adapter_callback_info{
+      .mode = WGPUCallbackMode_WaitAnyOnly,
+      .callback = adapter_callback,
+      .userdata1 = &adapter,
+  };
+  WGPUFuture adapter_future = wgpuInstanceRequestAdapter(
+      instance, &adapter_opts, adapter_callback_info);
+  WGPUFutureWaitInfo adapter_wait_info{.future = adapter_future};
+  wgpuInstanceWaitAny(instance, 1, &adapter_wait_info, UINT64_MAX);
 
   /* Request Device */
   struct device_req
