@@ -31,6 +31,7 @@ struct Application
 
   void Run();
   void ProcessEvents();
+  void ConfigureWgpuSurface();
   void Iterate();
   void Cleanup();
 };
@@ -84,37 +85,6 @@ void Application::Cleanup()
     wl_display_disconnect(display);
 }
 
-/* --- XDG Shell Listeners --- */
-static void xdg_wm_base_ping(void *data, xdg_wm_base *wm_base, uint32_t serial)
-{
-  xdg_wm_base_pong(wm_base, serial);
-}
-static const xdg_wm_base_listener wm_base_listener = {
-    .ping = xdg_wm_base_ping,
-};
-
-static void xdg_toplevel_configure(void *data, xdg_toplevel *toplevel,
-                                   int32_t w, int32_t h, wl_array *states)
-{
-  Application *app = static_cast<Application *>(data);
-  int new_w = w > 0 ? w : app->w;
-  int new_h = h > 0 ? h : app->h;
-  if (new_w != app->w || new_h != app->h)
-  {
-    app->w = new_w;
-    app->h = new_h;
-  }
-}
-static void xdg_toplevel_close(void *data, xdg_toplevel *toplevel)
-{
-  Application *state = static_cast<Application *>(data);
-  state->running = false;
-}
-static const xdg_toplevel_listener toplevel_listener = {
-    .configure = xdg_toplevel_configure,
-    .close = xdg_toplevel_close,
-};
-
 void Application::Run()
 {
   display = wl_display_connect(nullptr);
@@ -139,6 +109,12 @@ void Application::Run()
 
   if (not compositor || not wm_base)
     std::terminate();
+  auto xdg_wm_base_ping = [](void *data, xdg_wm_base *wm_base,
+                             uint32_t serial) -> void
+  { xdg_wm_base_pong(wm_base, serial); };
+  const xdg_wm_base_listener wm_base_listener = {
+      .ping = xdg_wm_base_ping,
+  };
   xdg_wm_base_add_listener(wm_base, &wm_base_listener, this);
 
   /* Create surface and assign the xdg_toplevel role */
@@ -159,6 +135,23 @@ void Application::Run()
   xdg_surface_add_listener(xdgsurface, &xdgsurface_listener, &configured);
 
   toplevel = xdg_surface_get_toplevel(xdgsurface);
+  auto xdg_toplevel_configure = [](void *data, xdg_toplevel *toplevel,
+                                   int32_t w, int32_t h,
+                                   wl_array *states) -> void
+  {
+    Application *app = static_cast<Application *>(data);
+    app->w = w > 0 ? w : app->w;
+    app->h = h > 0 ? h : app->h;
+  };
+  auto xdg_toplevel_close = [](void *data, xdg_toplevel *toplevel) -> void
+  {
+    Application *app = static_cast<Application *>(data);
+    app->running = false;
+  };
+  const xdg_toplevel_listener toplevel_listener = {
+      .configure = xdg_toplevel_configure,
+      .close = xdg_toplevel_close,
+  };
   xdg_toplevel_add_listener(toplevel, &toplevel_listener, this);
   xdg_toplevel_set_title(toplevel, "First Wayland Window");
 
@@ -259,24 +252,28 @@ void Application::ProcessEvents()
   wl_display_dispatch_pending(display);
 }
 
+void Application::ConfigureWgpuSurface()
+{
+  if (w == configured_w && h == configured_h)
+    return;
+  WGPUSurfaceConfiguration config{};
+  config.device = device;
+  config.format = surface_format;
+  config.usage = WGPUTextureUsage_RenderAttachment;
+  config.width = static_cast<uint32_t>(w);
+  config.height = static_cast<uint32_t>(h);
+  config.alphaMode = WGPUCompositeAlphaMode_Auto;
+  config.presentMode = WGPUPresentMode_Fifo;
+  wgpuSurfaceConfigure(wgpu_surface, &config);
+  configured_w = w;
+  configured_h = h;
+}
+
 void Application::Iterate()
 {
   ProcessEvents();
+  ConfigureWgpuSurface();
 
-  if (w != configured_w || h != configured_h)
-  {
-    WGPUSurfaceConfiguration config{};
-    config.device = device;
-    config.format = surface_format;
-    config.usage = WGPUTextureUsage_RenderAttachment;
-    config.width = static_cast<uint32_t>(w);
-    config.height = static_cast<uint32_t>(h);
-    config.alphaMode = WGPUCompositeAlphaMode_Auto;
-    config.presentMode = WGPUPresentMode_Fifo;
-    wgpuSurfaceConfigure(wgpu_surface, &config);
-    configured_w = w;
-    configured_h = h;
-  }
   WGPUSurfaceTexture surface_texture{};
   wgpuSurfaceGetCurrentTexture(wgpu_surface, &surface_texture);
   if (surface_texture.status !=
