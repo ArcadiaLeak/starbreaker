@@ -158,7 +158,7 @@ void Application::Run()
     std::terminate();
   xdg_wm_base_add_listener(wm_base, &wm_base_listener, this);
 
-  /* 2. Create surface and assign the xdg_toplevel role */
+  /* Create surface and assign the xdg_toplevel role */
   surface = wl_compositor_create_surface(compositor);
   xdgsurface = xdg_wm_base_get_xdg_surface(wm_base, surface);
   auto xdg_surface_configure = [](void *data, xdg_surface *xdgsurface,
@@ -177,7 +177,7 @@ void Application::Run()
   xdg_toplevel_add_listener(toplevel, &toplevel_listener, this);
   xdg_toplevel_set_title(toplevel, "First Wayland Window");
 
-  /* 3. Initial empty commit to trigger the compositor's configure event */
+  /* Initial empty commit to trigger the compositor's configure event */
   wl_surface_commit(surface);
   wl_display_roundtrip(display);
 
@@ -277,16 +277,19 @@ void Application::Iterate()
   if (needs_resize)
     ConfigureWgpuSurface();
 
-  WGPUSurfaceTexture surf_tex{};
-  wgpuSurfaceGetCurrentTexture(wgpu_surface, &surf_tex);
-  if (surf_tex.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal &&
-      surf_tex.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal)
+  WGPUSurfaceTexture surface_texture{};
+  wgpuSurfaceGetCurrentTexture(wgpu_surface, &surface_texture);
+  if (surface_texture.status !=
+          WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal &&
+      surface_texture.status !=
+          WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal)
   {
     needs_resize = true;
     return;
   }
 
-  WGPUTextureView view = wgpuTextureCreateView(surf_tex.texture, nullptr);
+  WGPUTextureView view =
+      wgpuTextureCreateView(surface_texture.texture, nullptr);
   WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
 
   WGPURenderPassColorAttachment color_att = {
@@ -313,7 +316,7 @@ void Application::Iterate()
   wgpuCommandBufferRelease(cmd);
   wgpuCommandEncoderRelease(encoder);
   wgpuTextureViewRelease(view);
-  wgpuTextureRelease(surf_tex.texture);
+  wgpuTextureRelease(surface_texture.texture);
 }
 
 int main(void)
