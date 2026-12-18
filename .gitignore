@@ -1,6 +1,5 @@
 build
 gcm.cache
-.zig-cache
 *.spv
 xdg-shell-client-protocol.h
 xdg-shell-protocol.c

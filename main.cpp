@@ -1,1921 +1,319 @@
-#include <freetype/freetype.h>
-#include <freetype/ftglyph.h>
-#include <harfbuzz/hb-ft.h>
-#include <harfbuzz/hb.h>
-#include <unicode/utext.h>
-#include <vulkan/vulkan.h>
-
-#define SDL_MAIN_USE_CALLBACKS 1
-#include <SDL3/SDL.h>
-#include <SDL3/SDL_gpu.h>
-#include <SDL3/SDL_main.h>
+#include "xdg-shell-client-protocol.h"
+#include <poll.h>
+#include <wayland-client.h>
+#include <webgpu/webgpu.h>
 
 import std;
 
-struct RectInstance
+struct Application
 {
-  float rect_position[2];
-  float rect_size[2];
-  float uv_rect[4];
+  wl_display *display = nullptr;
+  wl_registry *registry = nullptr;
+  wl_compositor *compositor = nullptr;
+  xdg_wm_base *wm_base = nullptr;
+  wl_surface *surface = nullptr;
+  xdg_surface *xdgsurface = nullptr;
+  xdg_toplevel *toplevel = nullptr;
+
+  WGPUInstance instance = nullptr;
+  WGPUSurface wgpu_surface = nullptr;
+  WGPUAdapter adapter = nullptr;
+  WGPUDevice device = nullptr;
+  WGPUQueue queue = nullptr;
+  WGPUTextureFormat surface_format = WGPUTextureFormat_Undefined;
+
+  int w = 800, h = 600;
+  int configured_w = 0, configured_h = 0;
+  bool running = true;
+
+  void HandleRegistryGlobal(wl_registry *registry, uint32_t global_id,
+                            const char *protocol, uint32_t version);
+
+  void Run();
+  void ProcessEvents();
+  void ConfigureWgpuSurface();
+  void Iterate();
+  void Cleanup();
 };
 
-struct alignas(16) RectImageUniform
+void Application::HandleRegistryGlobal(wl_registry *registry,
+                                       uint32_t global_id, const char *protocol,
+                                       uint32_t version)
 {
-  float uv_rect[4];
-  float rect_size[2];
-  float rect_position[2];
-  float viewport[2];
-};
-
-struct DifferenceBlendArea
-{
-  std::uint32_t rect[4];
-  float color[4];
-};
-
-static FT_Library globalFTLibrary = nullptr;
-
-struct FreetypeGlyphDeleter
-{
-  void operator()(FT_Glyph freetypeGlyph) const;
-};
-using UniqueFreetypeGlyph = std::unique_ptr<FT_GlyphRec, FreetypeGlyphDeleter>;
-void FreetypeGlyphDeleter::operator()(FT_Glyph freetypeGlyph) const
-{
-  FT_Done_Glyph(freetypeGlyph);
-}
-
-FT_BitmapGlyph AsBitmapGlyph(FT_Glyph ftglyph)
-{
-  if (ftglyph->format != FT_GLYPH_FORMAT_BITMAP)
-    std::terminate();
-  return reinterpret_cast<FT_BitmapGlyph>(ftglyph);
-}
-
-hb_font_t *CreateHarfbuzzFont(FT_Library library, const char *filepath,
-                              FT_F26Dot6 fontsize, float display_scale)
-{
-  FT_Face ftface{};
-  if (FT_New_Face(library, filepath, 0, &ftface))
-    std::terminate();
-  FT_UInt fontdpi = static_cast<FT_UInt>(96.0f * display_scale);
-  if (not FT_Set_Char_Size(ftface, 0, fontsize, fontdpi, fontdpi))
+  if (std::strcmp(protocol, wl_compositor_interface.name) == 0)
   {
-    hb_font_t *hbfont = hb_ft_font_create_referenced(ftface);
-    FT_Done_Face(ftface);
-    return hbfont;
+    compositor = static_cast<wl_compositor *>(
+        wl_registry_bind(registry, global_id, &wl_compositor_interface, 4));
+    return;
   }
+  if (std::strcmp(protocol, xdg_wm_base_interface.name) == 0)
+  {
+    wm_base = static_cast<xdg_wm_base *>(
+        wl_registry_bind(registry, global_id, &xdg_wm_base_interface, 1));
+    return;
+  }
+}
+
+void Application::Cleanup()
+{
+  if (wgpu_surface)
+    wgpuSurfaceUnconfigure(wgpu_surface);
+  if (queue)
+    wgpuQueueRelease(queue);
+  if (device)
+    wgpuDeviceRelease(device);
+  if (adapter)
+    wgpuAdapterRelease(adapter);
+  if (wgpu_surface)
+    wgpuSurfaceRelease(wgpu_surface);
+  if (instance)
+    wgpuInstanceRelease(instance);
+
+  if (toplevel)
+    xdg_toplevel_destroy(toplevel);
+  if (xdgsurface)
+    xdg_surface_destroy(xdgsurface);
+  if (surface)
+    wl_surface_destroy(surface);
+  if (wm_base)
+    xdg_wm_base_destroy(wm_base);
+  if (compositor)
+    wl_compositor_destroy(compositor);
+  if (registry)
+    wl_registry_destroy(registry);
+  if (display)
+    wl_display_disconnect(display);
+}
+
+void Application::Run()
+{
+  display = wl_display_connect(nullptr);
+  if (not display)
+    std::terminate();
+
+  registry = wl_display_get_registry(display);
+  auto registry_global = [](void *data, wl_registry *registry, uint32_t name,
+                            const char *interface, uint32_t version) -> void
+  {
+    Application *app = static_cast<Application *>(data);
+    app->HandleRegistryGlobal(registry, name, interface, version);
+  };
+  auto registry_global_remove = [](void *data, wl_registry *registry,
+                                   uint32_t name) -> void {};
+  const wl_registry_listener registry_listener{
+      .global = registry_global,
+      .global_remove = registry_global_remove,
+  };
+  wl_registry_add_listener(registry, &registry_listener, this);
+  wl_display_roundtrip(display);
+
+  if (not compositor || not wm_base)
+    std::terminate();
+  auto xdg_wm_base_ping = [](void *data, xdg_wm_base *wm_base,
+                             uint32_t serial) -> void
+  { xdg_wm_base_pong(wm_base, serial); };
+  const xdg_wm_base_listener wm_base_listener = {
+      .ping = xdg_wm_base_ping,
+  };
+  xdg_wm_base_add_listener(wm_base, &wm_base_listener, this);
+
+  /* Create surface and assign the xdg_toplevel role */
+  surface = wl_compositor_create_surface(compositor);
+  xdgsurface = xdg_wm_base_get_xdg_surface(wm_base, surface);
+
+  bool configured = false;
+  auto xdg_surface_configure = [](void *data, xdg_surface *xdgsurface,
+                                  uint32_t serial) -> void
+  {
+    xdg_surface_ack_configure(xdgsurface, serial);
+    bool *configured = static_cast<bool *>(data);
+    *configured = true;
+  };
+  const xdg_surface_listener xdgsurface_listener = {
+      .configure = xdg_surface_configure,
+  };
+  xdg_surface_add_listener(xdgsurface, &xdgsurface_listener, &configured);
+
+  toplevel = xdg_surface_get_toplevel(xdgsurface);
+  auto xdg_toplevel_configure = [](void *data, xdg_toplevel *toplevel,
+                                   int32_t w, int32_t h,
+                                   wl_array *states) -> void
+  {
+    Application *app = static_cast<Application *>(data);
+    app->w = w > 0 ? w : app->w;
+    app->h = h > 0 ? h : app->h;
+  };
+  auto xdg_toplevel_close = [](void *data, xdg_toplevel *toplevel) -> void
+  {
+    Application *app = static_cast<Application *>(data);
+    app->running = false;
+  };
+  const xdg_toplevel_listener toplevel_listener = {
+      .configure = xdg_toplevel_configure,
+      .close = xdg_toplevel_close,
+  };
+  xdg_toplevel_add_listener(toplevel, &toplevel_listener, this);
+  xdg_toplevel_set_title(toplevel, "First Wayland Window");
+
+  /* Initial empty commit to trigger the compositor's configure event */
+  wl_surface_commit(surface);
+  while (not configured && wl_display_dispatch(display) != -1)
+  {
+  }
+
+  std::array<WGPUInstanceFeatureName, 1> features{
+      WGPUInstanceFeatureName_TimedWaitAny};
+  WGPUInstanceDescriptor inst_desc{
+      .requiredFeatureCount = features.size(),
+      .requiredFeatures = features.data(),
+  };
+  instance = wgpuCreateInstance(&inst_desc);
+
+  WGPUSurfaceSourceWaylandSurface wayland_src = {
+      .chain = {.sType = WGPUSType_SurfaceSourceWaylandSurface},
+      .display = display,
+      .surface = surface,
+  };
+  WGPUSurfaceDescriptor surf_desc = {
+      .nextInChain = &wayland_src.chain,
+  };
+  wgpu_surface = wgpuInstanceCreateSurface(instance, &surf_desc);
+
+  WGPURequestAdapterOptions adapter_opts{
+      .powerPreference = WGPUPowerPreference_HighPerformance,
+      .compatibleSurface = wgpu_surface,
+  };
+  auto adapter_callback = [](WGPURequestAdapterStatus status,
+                             WGPUAdapter adapter, WGPUStringView, void *u1,
+                             void *) -> void
+  {
+    if (status != WGPURequestAdapterStatus_Success)
+      return;
+    WGPUAdapter *out_adapter = static_cast<WGPUAdapter *>(u1);
+    *out_adapter = adapter;
+  };
+  WGPURequestAdapterCallbackInfo adapter_callback_info{
+      .mode = WGPUCallbackMode_WaitAnyOnly,
+      .callback = adapter_callback,
+      .userdata1 = &adapter,
+  };
+  WGPUFuture adapter_future = wgpuInstanceRequestAdapter(
+      instance, &adapter_opts, adapter_callback_info);
+  WGPUFutureWaitInfo adapter_wait_info{.future = adapter_future};
+  wgpuInstanceWaitAny(instance, 1, &adapter_wait_info, UINT64_MAX);
+
+  WGPUDeviceDescriptor device_descriptor{};
+  auto device_callback = [](WGPURequestDeviceStatus status, WGPUDevice device,
+                            WGPUStringView msg, void *u1, void *) -> void
+  {
+    if (status != WGPURequestDeviceStatus_Success)
+      return;
+    WGPUDevice *out_device = static_cast<WGPUDevice *>(u1);
+    *out_device = device;
+  };
+  WGPURequestDeviceCallbackInfo device_callback_info{
+      .mode = WGPUCallbackMode_WaitAnyOnly,
+      .callback = device_callback,
+      .userdata1 = &device,
+  };
+  WGPUFuture device_future = wgpuAdapterRequestDevice(
+      adapter, &device_descriptor, device_callback_info);
+  WGPUFutureWaitInfo device_wait_info{.future = device_future};
+  wgpuInstanceWaitAny(instance, 1, &device_wait_info, UINT64_MAX);
+
+  queue = wgpuDeviceGetQueue(device);
+
+  /* Query preferred surface format and configure swapchain */
+  WGPUSurfaceCapabilities caps{};
+  wgpuSurfaceGetCapabilities(wgpu_surface, adapter, &caps);
+  surface_format = caps.formats[0];
+  wgpuSurfaceCapabilitiesFreeMembers(caps);
+
+  while (running)
+    Iterate();
+  Cleanup();
+}
+
+void Application::ProcessEvents()
+{
+  while (wl_display_prepare_read(display) != 0)
+    wl_display_dispatch_pending(display);
+  wl_display_flush(display);
+
+  std::array<pollfd, 1> poll_items{
+      pollfd{.fd = wl_display_get_fd(display), .events = POLLIN}};
+  constexpr int POLL_TIMEOUT_MS = 0;
+
+  if (poll(poll_items.data(), poll_items.size(), POLL_TIMEOUT_MS) > 0)
+    wl_display_read_events(display);
   else
-  {
-    FT_Done_Face(ftface);
-    std::terminate();
-  }
+    wl_display_cancel_read(display);
+
+  wl_display_dispatch_pending(display);
 }
 
-constexpr double INITIAL_WINDOW_W = 800.0;
-constexpr double INITIAL_WINDOW_H = 600.0;
-
-SDL_Window *CreateWindow(const char *title, int width, int height)
+void Application::ConfigureWgpuSurface()
 {
-  SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-  SDL_Window *window = SDL_CreateWindow(title, width, height, flags);
-  if (not window)
-    std::terminate();
-  return window;
-}
-
-float GetWindowDisplayScale(SDL_Window *window)
-{
-  float scale = SDL_GetWindowDisplayScale(window);
-  if (scale == 0.0f)
-    std::terminate();
-  return scale;
-}
-
-void SetWindowMinimumSize(SDL_Window *window, int minW, int minH)
-{
-  if (not SDL_SetWindowMinimumSize(window, minW, minH))
-    std::terminate();
-}
-
-std::array<int, 2> GetWindowSizeInPixels(SDL_Window *window)
-{
-  int windowW{}, windowH{};
-  if (not SDL_GetWindowSizeInPixels(window, &windowW, &windowH))
-    std::terminate();
-  return {windowW, windowH};
-}
-
-struct FileContentDeleter
-{
-  void operator()(void *fileContent) const { SDL_free(fileContent); }
-};
-using UniqueFileContent = std::unique_ptr<void, FileContentDeleter>;
-
-UniqueFileContent LoadFile(const char *filepath, size_t *datasize)
-{
-  void *fileContent = SDL_LoadFile(filepath, datasize);
-  if (fileContent)
-    return UniqueFileContent{fileContent};
-  std::terminate();
-}
-
-struct GPUShaderDeleter
-{
-  SDL_GPUDevice *device;
-  void operator()(SDL_GPUShader *shader) const;
-};
-using UniqueGPUShader = std::unique_ptr<SDL_GPUShader, GPUShaderDeleter>;
-void GPUShaderDeleter::operator()(SDL_GPUShader *shader) const
-{
-  SDL_ReleaseGPUShader(device, shader);
-}
-
-const std::array blit_shader = std::to_array<std::uint8_t>({
-#embed "blit.spv"
-});
-const std::array rect_image_shader = std::to_array<std::uint8_t>({
-#embed "rect_image.spv"
-});
-const std::array rect_instance_shader = std::to_array<std::uint8_t>({
-#embed "rect_instance.spv"
-});
-const std::array selection_box_shader = std::to_array<std::uint8_t>({
-#embed "selection_box.spv"
-});
-const std::array solid_shader = std::to_array<std::uint8_t>({
-#embed "solid.spv"
-});
-const std::array tint_shader = std::to_array<std::uint8_t>({
-#embed "coverage_tint.spv"
-});
-const std::array difference_blend_shader = std::to_array<std::uint8_t>({
-#embed "difference_blend.spv"
-});
-
-UniqueGPUShader CreateGPUShader(SDL_GPUDevice *device,
-                                SDL_GPUShaderCreateInfo createInfo)
-{
-  SDL_GPUShader *shader = SDL_CreateGPUShader(device, &createInfo);
-  if (not shader)
-    std::terminate();
-  return UniqueGPUShader{shader, GPUShaderDeleter{device}};
-}
-
-struct GPUSamplerDeleter
-{
-  SDL_GPUDevice *device;
-  void operator()(SDL_GPUSampler *sampler) const;
-};
-using UniqueGPUSampler = std::unique_ptr<SDL_GPUSampler, GPUSamplerDeleter>;
-void GPUSamplerDeleter::operator()(SDL_GPUSampler *sampler) const
-{
-  SDL_ReleaseGPUSampler(device, sampler);
-}
-
-UniqueGPUSampler CreateCommonGPUSampler(SDL_GPUDevice *device)
-{
-  SDL_GPUSamplerCreateInfo samplerInfo{};
-  samplerInfo.min_filter = SDL_GPU_FILTER_NEAREST;
-  samplerInfo.mag_filter = SDL_GPU_FILTER_NEAREST;
-  samplerInfo.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
-  samplerInfo.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
-  samplerInfo.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
-  samplerInfo.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
-
-  SDL_GPUSampler *sampler = SDL_CreateGPUSampler(device, &samplerInfo);
-  if (not sampler)
-    std::terminate();
-  return UniqueGPUSampler{sampler, GPUSamplerDeleter{device}};
-}
-
-struct GPUTextureDeleter
-{
-  SDL_GPUDevice *device = nullptr;
-  void operator()(SDL_GPUTexture *texture) const;
-};
-using UniqueGPUTexture = std::unique_ptr<SDL_GPUTexture, GPUTextureDeleter>;
-void GPUTextureDeleter::operator()(SDL_GPUTexture *texture) const
-{
-  SDL_ReleaseGPUTexture(device, texture);
-}
-
-struct GPUTextureCreateInfo
-{
-  SDL_GPUTextureFormat format;
-  SDL_GPUTextureUsageFlags usage;
-  std::uint32_t texture_w;
-  std::uint32_t texture_h;
-};
-UniqueGPUTexture CreateGPUTexture(SDL_GPUDevice *device,
-                                  GPUTextureCreateInfo createInfo)
-{
-  SDL_GPUTextureCreateInfo textureInfo{};
-  textureInfo.type = SDL_GPU_TEXTURETYPE_2D;
-  textureInfo.format = createInfo.format;
-  textureInfo.usage = createInfo.usage;
-  textureInfo.width = createInfo.texture_w;
-  textureInfo.height = createInfo.texture_h;
-  textureInfo.layer_count_or_depth = 1;
-  textureInfo.num_levels = 1;
-  textureInfo.sample_count = SDL_GPU_SAMPLECOUNT_1;
-  SDL_GPUTexture *texture = SDL_CreateGPUTexture(device, &textureInfo);
-  if (not texture)
-    std::terminate();
-  return {texture, GPUTextureDeleter{device}};
-}
-
-struct GPUTransferBufferDeleter
-{
-  SDL_GPUDevice *gpu_device;
-  void operator()(SDL_GPUTransferBuffer *transferBuffer) const;
-};
-using UniqueGPUTransferBuffer =
-    std::unique_ptr<SDL_GPUTransferBuffer, GPUTransferBufferDeleter>;
-void GPUTransferBufferDeleter::operator()(
-    SDL_GPUTransferBuffer *transferBuffer) const
-{
-  SDL_ReleaseGPUTransferBuffer(gpu_device, transferBuffer);
-}
-
-struct GPUTransferBufferUnmapper
-{
-  SDL_GPUDevice *gpu_device;
-  SDL_GPUTransferBuffer *transfer_buffer;
-  void operator()(void *mappedBuffer) const;
-};
-using UniqueGPUMappedBuffer = std::unique_ptr<void, GPUTransferBufferUnmapper>;
-void GPUTransferBufferUnmapper::operator()(void *mappedBuffer) const
-{
-  SDL_UnmapGPUTransferBuffer(gpu_device, transfer_buffer);
-}
-
-UniqueGPUTransferBuffer CreateGPUTransferBuffer(SDL_GPUDevice *device,
-                                                std::uint32_t bufferSize)
-{
-  SDL_GPUTransferBufferCreateInfo bufferInfo{};
-  bufferInfo.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-  bufferInfo.size = bufferSize;
-  SDL_GPUTransferBuffer *transferBuffer =
-      SDL_CreateGPUTransferBuffer(device, &bufferInfo);
-  if (not transferBuffer)
-    std::terminate();
-  return UniqueGPUTransferBuffer{transferBuffer,
-                                 GPUTransferBufferDeleter{device}};
-}
-
-UniqueGPUMappedBuffer
-MapGPUTransferBuffer(SDL_GPUDevice *device,
-                     SDL_GPUTransferBuffer *transferBuffer, bool cycle)
-{
-  void *mappedBuffer = SDL_MapGPUTransferBuffer(device, transferBuffer, cycle);
-  if (not mappedBuffer)
-    std::terminate();
-  return UniqueGPUMappedBuffer{
-      mappedBuffer, GPUTransferBufferUnmapper{device, transferBuffer}};
-}
-
-struct GPUBufferDeleter
-{
-  SDL_GPUDevice *gpu_device;
-  void operator()(SDL_GPUBuffer *buffer) const;
-};
-using UniqueGPUBuffer = std::unique_ptr<SDL_GPUBuffer, GPUBufferDeleter>;
-void GPUBufferDeleter::operator()(SDL_GPUBuffer *buffer) const
-{
-  SDL_ReleaseGPUBuffer(gpu_device, buffer);
-}
-
-UniqueGPUBuffer CreateGPUBuffer(SDL_GPUDevice *device,
-                                const SDL_GPUBufferCreateInfo *createInfo)
-{
-  SDL_GPUBuffer *buffer = SDL_CreateGPUBuffer(device, createInfo);
-  if (not buffer)
-    std::terminate();
-  return UniqueGPUBuffer{buffer, GPUBufferDeleter{device}};
-}
-
-struct GPUGraphicsPipelineDeleter
-{
-  SDL_GPUDevice *gpu_device;
-  void operator()(SDL_GPUGraphicsPipeline *pipeline) const;
-};
-using UniqueGPUGraphicsPipeline =
-    std::unique_ptr<SDL_GPUGraphicsPipeline, GPUGraphicsPipelineDeleter>;
-void GPUGraphicsPipelineDeleter::operator()(
-    SDL_GPUGraphicsPipeline *pipeline) const
-{
-  SDL_ReleaseGPUGraphicsPipeline(gpu_device, pipeline);
-}
-
-UniqueGPUGraphicsPipeline
-CreateGPUGraphicsPipeline(SDL_GPUDevice *device,
-                          SDL_GPUGraphicsPipelineCreateInfo *pipelineInfo)
-{
-  SDL_GPUGraphicsPipeline *pipeline =
-      SDL_CreateGPUGraphicsPipeline(device, pipelineInfo);
-  if (not pipeline)
-    std::terminate();
-  return UniqueGPUGraphicsPipeline{pipeline,
-                                   GPUGraphicsPipelineDeleter{device}};
-}
-
-struct RectInstanceVertexInfo
-{
-  std::array<SDL_GPUVertexAttribute, 3> vertex_attributes;
-  SDL_GPUVertexBufferDescription vertex_buffer_descriptions;
-  SDL_GPUVertexInputState vertex_input_state;
-  RectInstanceVertexInfo();
-};
-
-RectInstanceVertexInfo::RectInstanceVertexInfo()
-{
-  std::get<0>(vertex_attributes).location = 0;
-  std::get<0>(vertex_attributes).buffer_slot = 0;
-  std::get<0>(vertex_attributes).format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
-  std::get<0>(vertex_attributes).offset = offsetof(RectInstance, rect_position);
-  std::get<1>(vertex_attributes).location = 1;
-  std::get<1>(vertex_attributes).buffer_slot = 0;
-  std::get<1>(vertex_attributes).format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2;
-  std::get<1>(vertex_attributes).offset = offsetof(RectInstance, rect_size);
-  std::get<2>(vertex_attributes).location = 2;
-  std::get<2>(vertex_attributes).buffer_slot = 0;
-  std::get<2>(vertex_attributes).format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4;
-  std::get<2>(vertex_attributes).offset = offsetof(RectInstance, uv_rect);
-
-  vertex_buffer_descriptions.slot = 0;
-  vertex_buffer_descriptions.pitch = sizeof(RectInstance);
-  vertex_buffer_descriptions.input_rate = SDL_GPU_VERTEXINPUTRATE_INSTANCE;
-  vertex_buffer_descriptions.instance_step_rate = 0;
-
-  vertex_input_state.vertex_buffer_descriptions = &vertex_buffer_descriptions;
-  vertex_input_state.num_vertex_buffers = 1;
-  vertex_input_state.vertex_attributes = vertex_attributes.data();
-  vertex_input_state.num_vertex_attributes =
-      static_cast<std::uint32_t>(vertex_attributes.size());
-}
-
-UniqueGPUGraphicsPipeline
-CreateGlyphGPUGraphicsPipeline(SDL_GPUDevice *device,
-                               SDL_GPUTextureFormat target_format)
-{
-  SDL_GPUShaderCreateInfo vertex_shader_info{};
-  vertex_shader_info.code = rect_instance_shader.data();
-  vertex_shader_info.code_size = rect_instance_shader.size();
-  vertex_shader_info.format = SDL_GPU_SHADERFORMAT_SPIRV;
-  vertex_shader_info.stage = SDL_GPU_SHADERSTAGE_VERTEX;
-  vertex_shader_info.num_uniform_buffers = 1;
-  UniqueGPUShader vertex_shader = CreateGPUShader(device, vertex_shader_info);
-
-  SDL_GPUShaderCreateInfo fragment_shader_info{};
-  fragment_shader_info.code = tint_shader.data();
-  fragment_shader_info.code_size = tint_shader.size();
-  fragment_shader_info.format = SDL_GPU_SHADERFORMAT_SPIRV;
-  fragment_shader_info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-  fragment_shader_info.num_samplers = 1;
-  fragment_shader_info.num_uniform_buffers = 1;
-  UniqueGPUShader fragment_shader =
-      CreateGPUShader(device, fragment_shader_info);
-
-  SDL_GPUColorTargetDescription color_target{};
-  color_target.format = target_format;
-  color_target.blend_state.src_color_blendfactor =
-      SDL_GPU_BLENDFACTOR_SRC_ALPHA;
-  color_target.blend_state.dst_color_blendfactor =
-      SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-  color_target.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
-  color_target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-  color_target.blend_state.dst_alpha_blendfactor =
-      SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-  color_target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
-  color_target.blend_state.enable_blend = true;
-
-  SDL_GPUGraphicsPipelineTargetInfo pipeline_target_info{};
-  pipeline_target_info.color_target_descriptions = &color_target;
-  pipeline_target_info.num_color_targets = 1;
-
-  SDL_GPUGraphicsPipelineCreateInfo pipeline_info{};
-  pipeline_info.vertex_shader = vertex_shader.get();
-  pipeline_info.fragment_shader = fragment_shader.get();
-  RectInstanceVertexInfo rect_instance_vertex_info{};
-  pipeline_info.vertex_input_state =
-      rect_instance_vertex_info.vertex_input_state;
-  pipeline_info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP;
-  pipeline_info.target_info = pipeline_target_info;
-
-  return CreateGPUGraphicsPipeline(device, &pipeline_info);
-}
-
-UniqueGPUGraphicsPipeline
-CreateSelectionGPUGraphicsPipeline(SDL_GPUDevice *device)
-{
-  SDL_GPUShaderCreateInfo vertex_shader_info{};
-  vertex_shader_info.code = rect_instance_shader.data();
-  vertex_shader_info.code_size = rect_instance_shader.size();
-  vertex_shader_info.format = SDL_GPU_SHADERFORMAT_SPIRV;
-  vertex_shader_info.stage = SDL_GPU_SHADERSTAGE_VERTEX;
-  vertex_shader_info.num_uniform_buffers = 1;
-  UniqueGPUShader vertex_shader = CreateGPUShader(device, vertex_shader_info);
-
-  SDL_GPUShaderCreateInfo fragment_shader_info{};
-  fragment_shader_info.code = selection_box_shader.data();
-  fragment_shader_info.code_size = selection_box_shader.size();
-  fragment_shader_info.format = SDL_GPU_SHADERFORMAT_SPIRV;
-  fragment_shader_info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-  fragment_shader_info.num_uniform_buffers = 1;
-  UniqueGPUShader fragment_shader =
-      CreateGPUShader(device, fragment_shader_info);
-
-  SDL_GPUColorTargetDescription color_target{};
-  color_target.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-  color_target.blend_state.src_color_blendfactor =
-      SDL_GPU_BLENDFACTOR_SRC_ALPHA;
-  color_target.blend_state.dst_color_blendfactor =
-      SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-  color_target.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
-  color_target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-  color_target.blend_state.dst_alpha_blendfactor =
-      SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-  color_target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
-  color_target.blend_state.enable_blend = true;
-
-  SDL_GPUGraphicsPipelineTargetInfo pipeline_target_info{};
-  pipeline_target_info.color_target_descriptions = &color_target;
-  pipeline_target_info.num_color_targets = 1;
-
-  SDL_GPUGraphicsPipelineCreateInfo pipeline_info{};
-  pipeline_info.vertex_shader = vertex_shader.get();
-  pipeline_info.fragment_shader = fragment_shader.get();
-  RectInstanceVertexInfo rect_instance_vertex_info{};
-  pipeline_info.vertex_input_state =
-      rect_instance_vertex_info.vertex_input_state;
-  pipeline_info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP;
-  pipeline_info.target_info = pipeline_target_info;
-
-  return CreateGPUGraphicsPipeline(device, &pipeline_info);
-}
-
-UniqueGPUGraphicsPipeline
-CreateSolidRectGPUGraphicsPipeline(SDL_GPUDevice *device,
-                                   SDL_GPUTextureFormat target_format)
-{
-  SDL_GPUShaderCreateInfo vertex_shader_info{};
-  vertex_shader_info.code = rect_image_shader.data();
-  vertex_shader_info.code_size = rect_image_shader.size();
-  vertex_shader_info.format = SDL_GPU_SHADERFORMAT_SPIRV;
-  vertex_shader_info.stage = SDL_GPU_SHADERSTAGE_VERTEX;
-  vertex_shader_info.num_uniform_buffers = 1;
-  UniqueGPUShader vertex_shader = CreateGPUShader(device, vertex_shader_info);
-
-  SDL_GPUShaderCreateInfo fragment_shader_info{};
-  fragment_shader_info.code = solid_shader.data();
-  fragment_shader_info.code_size = solid_shader.size();
-  fragment_shader_info.format = SDL_GPU_SHADERFORMAT_SPIRV;
-  fragment_shader_info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-  fragment_shader_info.num_uniform_buffers = 1;
-  UniqueGPUShader fragment_shader =
-      CreateGPUShader(device, fragment_shader_info);
-
-  SDL_GPUColorTargetDescription color_target{};
-  color_target.format = target_format;
-  color_target.blend_state.src_color_blendfactor =
-      SDL_GPU_BLENDFACTOR_SRC_ALPHA;
-  color_target.blend_state.dst_color_blendfactor =
-      SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-  color_target.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
-  color_target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-  color_target.blend_state.dst_alpha_blendfactor =
-      SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-  color_target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
-  color_target.blend_state.enable_blend = true;
-
-  SDL_GPUGraphicsPipelineTargetInfo pipeline_target_info{};
-  pipeline_target_info.color_target_descriptions = &color_target;
-  pipeline_target_info.num_color_targets = 1;
-
-  SDL_GPUGraphicsPipelineCreateInfo pipeline_info{};
-  pipeline_info.vertex_shader = vertex_shader.get();
-  pipeline_info.fragment_shader = fragment_shader.get();
-  pipeline_info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP;
-  pipeline_info.target_info = pipeline_target_info;
-
-  return CreateGPUGraphicsPipeline(device, &pipeline_info);
-}
-
-UniqueGPUGraphicsPipeline
-CreateTexturedRectGPUGraphicsPipeline(SDL_GPUDevice *device,
-                                      SDL_GPUTextureFormat target_format)
-{
-  SDL_GPUShaderCreateInfo vertex_shader_info{};
-  vertex_shader_info.code = rect_image_shader.data();
-  vertex_shader_info.code_size = rect_image_shader.size();
-  vertex_shader_info.format = SDL_GPU_SHADERFORMAT_SPIRV;
-  vertex_shader_info.stage = SDL_GPU_SHADERSTAGE_VERTEX;
-  vertex_shader_info.num_uniform_buffers = 1;
-  UniqueGPUShader vertex_shader = CreateGPUShader(device, vertex_shader_info);
-
-  SDL_GPUShaderCreateInfo fragment_shader_info{};
-  fragment_shader_info.code = blit_shader.data();
-  fragment_shader_info.code_size = blit_shader.size();
-  fragment_shader_info.format = SDL_GPU_SHADERFORMAT_SPIRV;
-  fragment_shader_info.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-  fragment_shader_info.num_samplers = 1;
-  UniqueGPUShader fragment_shader =
-      CreateGPUShader(device, fragment_shader_info);
-
-  SDL_GPUColorTargetDescription color_target{};
-  color_target.format = target_format;
-  color_target.blend_state.src_color_blendfactor =
-      SDL_GPU_BLENDFACTOR_SRC_ALPHA;
-  color_target.blend_state.dst_color_blendfactor =
-      SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-  color_target.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
-  color_target.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
-  color_target.blend_state.dst_alpha_blendfactor =
-      SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
-  color_target.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
-  color_target.blend_state.enable_blend = true;
-
-  SDL_GPUGraphicsPipelineTargetInfo pipeline_target_info{};
-  pipeline_target_info.color_target_descriptions = &color_target;
-  pipeline_target_info.num_color_targets = 1;
-
-  SDL_GPUGraphicsPipelineCreateInfo pipeline_info{};
-  pipeline_info.vertex_shader = vertex_shader.get();
-  pipeline_info.fragment_shader = fragment_shader.get();
-  pipeline_info.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP;
-  pipeline_info.target_info = pipeline_target_info;
-
-  return CreateGPUGraphicsPipeline(device, &pipeline_info);
-}
-
-struct GPUComputePipelineDeleter
-{
-  SDL_GPUDevice *gpu_device;
-  void operator()(SDL_GPUComputePipeline *pipeline) const;
-};
-using UniqueGPUComputePipeline =
-    std::unique_ptr<SDL_GPUComputePipeline, GPUComputePipelineDeleter>;
-void GPUComputePipelineDeleter::operator()(
-    SDL_GPUComputePipeline *pipeline) const
-{
-  SDL_ReleaseGPUComputePipeline(gpu_device, pipeline);
-}
-
-UniqueGPUComputePipeline
-CreateGPUComputePipeline(SDL_GPUDevice *device,
-                         SDL_GPUComputePipelineCreateInfo *pipelineInfo)
-{
-  SDL_GPUComputePipeline *pipeline =
-      SDL_CreateGPUComputePipeline(device, pipelineInfo);
-  if (not pipeline)
-    std::terminate();
-  return UniqueGPUComputePipeline{pipeline, GPUComputePipelineDeleter{device}};
-}
-
-UniqueGPUComputePipeline CreateDifferenceBlendGPUPipeline(SDL_GPUDevice *device)
-{
-  SDL_GPUComputePipelineCreateInfo pipeline_info{};
-  pipeline_info.code = difference_blend_shader.data();
-  pipeline_info.code_size = difference_blend_shader.size();
-  pipeline_info.entrypoint = "main";
-  pipeline_info.format = SDL_GPU_SHADERFORMAT_SPIRV;
-  pipeline_info.num_readonly_storage_textures = 2;
-  pipeline_info.num_readwrite_storage_textures = 1;
-  pipeline_info.threadcount_x = 8;
-  pipeline_info.threadcount_y = 8;
-  pipeline_info.threadcount_z = 1;
-  return CreateGPUComputePipeline(device, &pipeline_info);
-}
-
-struct GPUCommandBufferSubmitter
-{
-  void operator()(SDL_GPUCommandBuffer *command_buf) const;
-};
-using EngagedGPUCommandBuffer =
-    std::unique_ptr<SDL_GPUCommandBuffer, GPUCommandBufferSubmitter>;
-void GPUCommandBufferSubmitter::operator()(
-    SDL_GPUCommandBuffer *command_buf) const
-{
-  if (not SDL_SubmitGPUCommandBuffer(command_buf))
-    SDL_Log("SDL_SubmitGPUCommandBuffer failed: %s", SDL_GetError());
-}
-
-struct GPUCommandBufferCanceller
-{
-  void operator()(SDL_GPUCommandBuffer *command_buf) const;
-};
-using DismissedGPUCommandBuffer =
-    std::unique_ptr<SDL_GPUCommandBuffer, GPUCommandBufferCanceller>;
-void GPUCommandBufferCanceller::operator()(
-    SDL_GPUCommandBuffer *command_buf) const
-{
-  if (not SDL_CancelGPUCommandBuffer(command_buf))
-    SDL_Log("SDL_CancelGPUCommandBuffer failed: %s", SDL_GetError());
-}
-
-EngagedGPUCommandBuffer AcquireGPUCommandBuffer(SDL_GPUDevice *device)
-{
-  SDL_GPUCommandBuffer *command_buf = SDL_AcquireGPUCommandBuffer(device);
-  if (not command_buf)
-    std::terminate();
-  return EngagedGPUCommandBuffer{command_buf};
-}
-
-struct GPURenderPassDeleter
-{
-  void operator()(SDL_GPURenderPass *render_pass) const;
-};
-using UniqueGPURenderPass =
-    std::unique_ptr<SDL_GPURenderPass, GPURenderPassDeleter>;
-void GPURenderPassDeleter::operator()(SDL_GPURenderPass *render_pass) const
-{
-  SDL_EndGPURenderPass(render_pass);
-}
-
-UniqueGPURenderPass
-BeginGPURenderPass(SDL_GPUCommandBuffer *command_buf,
-                   const SDL_GPUColorTargetInfo *target_info)
-{
-  SDL_GPURenderPass *render_pass =
-      SDL_BeginGPURenderPass(command_buf, target_info, 1, nullptr);
-  return UniqueGPURenderPass{render_pass};
-}
-
-SDL_GPUTexture *
-WaitAndAcquireGPUSwapchainTexture(SDL_GPUCommandBuffer *command_buf,
-                                  SDL_Window *window, std::uint32_t *texture_w,
-                                  std::uint32_t *texture_h)
-{
-  SDL_GPUTexture *texture{};
-  if (not SDL_WaitAndAcquireGPUSwapchainTexture(command_buf, window, &texture,
-                                                texture_w, texture_h))
-    std::terminate();
-  return texture;
-}
-
-struct GPUCopyPassDeleter
-{
-  void operator()(SDL_GPUCopyPass *copyPass) const;
-};
-using UniqueGPUCopyPass = std::unique_ptr<SDL_GPUCopyPass, GPUCopyPassDeleter>;
-void GPUCopyPassDeleter::operator()(SDL_GPUCopyPass *copyPass) const
-{
-  SDL_EndGPUCopyPass(copyPass);
-}
-
-struct GPUComputePassDeleter
-{
-  void operator()(SDL_GPUComputePass *compute_pass) const;
-};
-using UniqueGPUComputePass =
-    std::unique_ptr<SDL_GPUComputePass, GPUComputePassDeleter>;
-void GPUComputePassDeleter::operator()(SDL_GPUComputePass *compute_pass) const
-{
-  SDL_EndGPUComputePass(compute_pass);
-}
-
-UniqueGPUComputePass
-BeginGPUComputePass(SDL_GPUCommandBuffer *command_buf,
-                    const SDL_GPUStorageTextureReadWriteBinding *textureBinding)
-{
-  SDL_GPUComputePass *compute_pass =
-      SDL_BeginGPUComputePass(command_buf, textureBinding, 1, nullptr, 0);
-  return UniqueGPUComputePass{compute_pass};
-}
-
-struct UTextDeleter
-{
-  void operator()(UText *utextPtr) const { utext_close(utextPtr); }
-};
-using UniqueUText = std::unique_ptr<UText, UTextDeleter>;
-
-UniqueUText UTextOpenUTF8(std::string_view strView)
-{
-  std::int64_t textLen = static_cast<std::int64_t>(strView.size());
-  UErrorCode status{U_ZERO_ERROR};
-  UText *textPtr = utext_openUTF8(nullptr, strView.data(), textLen, &status);
-  if (U_FAILURE(status))
-    std::terminate();
-  return UniqueUText{textPtr};
-}
-
-struct CodepointInfo
-{
-  std::uint32_t byte_offset;
-  UChar32 codepoint;
-};
-std::generator<CodepointInfo> EmitCodepointInfo(std::string_view strView)
-{
-  UniqueUText uText = UTextOpenUTF8(strView);
-uTextLoop:
-  std::int64_t byteOffset = utext_getNativeIndex(uText.get());
-  UChar32 codepoint = utext_next32(uText.get());
-  if (codepoint == U_SENTINEL)
-    co_return;
-  CodepointInfo codepointInfo{};
-  codepointInfo.byte_offset = static_cast<std::uint32_t>(byteOffset);
-  codepointInfo.codepoint = codepoint;
-  co_yield codepointInfo;
-  goto uTextLoop;
-}
-
-struct GlyphCacheLabel
-{
-  hb_codepoint_t glyphid;
-  int subpixel_phase;
-  auto operator<=>(const GlyphCacheLabel &) const = default;
-};
-
-struct GlyphAtlasItem
-{
-  GlyphCacheLabel cache_label;
-  UniqueFreetypeGlyph ftglyph;
-  std::array<std::uint32_t, 3> atlas_position;
-  double lsb_delta, rsb_delta;
-};
-
-struct GlyphGeometry
-{
-  const GlyphAtlasItem *atlas_item;
-  double w, h;
-  std::array<double, 4> bbox;
-};
-
-struct GlyphClusterSection
-{
-  std::uint32_t cluster;
-  std::span<const CodepointInfo> codepoint_infos;
-  std::span<const GlyphGeometry> geometries;
-};
-
-struct GlyphCaretStep
-{
-  double pen_position, pen_advance;
-  double horz_offset, vert_offset, horz_position;
-  int subpixel_phase;
-};
-
-struct AppState;
-struct GlyphShapeItem
-{
-  AppState *app;
-  hb_buffer_t *harfbuzz_buffer;
-  std::string shape_str;
-
-  void Instantiate();
-  void Demolish();
-
-  double translate_x = 0, translate_y = 0;
-  double x_min = 0, x_max = 0;
-  double y_min = 0, y_max = 0;
-  double GetMeasuredW() const noexcept { return x_max - x_min; }
-  double GetMeasuredH() const noexcept { return y_max - y_min; }
-  std::array<double, 4> GetBoundingBox() const noexcept;
-
-  std::vector<GlyphGeometry> glyph_geometries;
-  std::vector<GlyphCaretStep> glyph_steps;
-  std::vector<GlyphClusterSection> cluster_sections;
-  std::vector<CodepointInfo> codepoint_infos;
-
-  void PopulateGlyphGeometries();
-  std::generator<GlyphCaretStep> EmitGlyphSteps();
-  std::vector<GlyphClusterSection> MakeClusterSections();
-
-  UniqueGPUBuffer rect_instances;
-  std::uint32_t rect_instances_size = 0;
-
-  void CreateRectInstancesBuffer();
-  bool VerifyAtlasCache();
-
-  bool ReshapeText();
-  void ReflowText();
-  std::array<double, 4> MeasureText(std::pair<std::uint32_t, double>,
-                                    std::pair<std::uint32_t, double>,
-                                    bool) const;
-  std::uint32_t FindCodepointOffset(double screenX) const;
-  std::pair<std::uint32_t, double>
-  FindClusterOffset(std::uint32_t textOffset) const;
-};
-
-void GlyphShapeItem::Instantiate() { harfbuzz_buffer = hb_buffer_create(); }
-void GlyphShapeItem::Demolish()
-{
-  if (harfbuzz_buffer)
-    hb_buffer_destroy(harfbuzz_buffer);
-}
-
-struct CopyGlyphVertices
-{
-  GlyphShapeItem *shape_item;
-  SDL_GPUTransferBufferLocation transfer_source;
-};
-struct CopySelectionAreas
-{
-  std::uint32_t num_selections;
-  SDL_GPUTransferBufferLocation transfer_source;
-};
-using GPUCopyTask = std::variant<CopyGlyphVertices, CopySelectionAreas>;
-struct GPUCopyTaskVisitor
-{
-  void operator()(CopyGlyphVertices task) const;
-  void operator()(CopySelectionAreas task) const;
-  AppState *app;
-  SDL_GPUCopyPass *copypass;
-};
-
-struct GPURenderSequencer
-{
-  AppState *app;
-  SDL_GPUCommandBuffer *command_buffer;
-  UniqueGPURenderPass render_pass;
-
-  std::uint32_t swapchain_w, swapchain_h;
-  SDL_GPUTexture *swapchain_texture;
-
-  void DrawScene(SDL_GPUTexture *texture, SDL_GPUGraphicsPipeline *pipeline);
-  void VerifyStorageTextures();
-  void DrawSelectedAreas();
-  void BlendSelectedAreas();
-  void DrawProcessedImage();
-  void DrawMarqueeTool();
-};
-
-struct SelectionDragState
-{
-  std::array<double, 4> staging_selection;
-  std::array<double, 2> vert_segment;
-  std::array<double, 2> horz_segment;
-};
-
-struct SelectionEventHandler
-{
-  AppState *app;
-  std::optional<SelectionDragState> drag_state;
-
-  void CopyDragState();
-
-  void HandleMouseButtonLDown(const SDL_MouseButtonEvent &event);
-  void HandleMouseButtonLUp(const SDL_MouseButtonEvent &event);
-  void HandleMouseMotion(const SDL_MouseMotionEvent &event);
-};
-
-struct GPUTransferBufferPool
-{
-  static constexpr std::uint32_t TRANSFER_CAPACITY = 8 * 1024 * 1024;
-  static constexpr std::int64_t PERSISTENT_POOL_LIMIT = 3;
-
-  std::array<SDL_GPUTransferBuffer *, PERSISTENT_POOL_LIMIT> persistent_pool;
-  std::vector<UniqueGPUTransferBuffer> dynamic_pool;
-
-  std::size_t current_block_offset = 0;
-  std::int64_t current_block_idx = PERSISTENT_POOL_LIMIT * -1;
-  UniqueGPUMappedBuffer current_block;
-
-  void Instantiate(SDL_GPUDevice *device);
-  void Demolish(SDL_GPUDevice *device);
-  void Clear();
-
-  void *Allocate(SDL_GPUDevice *device, std::uint32_t desired_size);
-
-  SDL_GPUTransferBuffer *GetBufferByIndex(std::int64_t block_idx);
-  SDL_GPUTransferBufferLocation GetTransferBufferLocation();
-};
-
-void GPUTransferBufferPool::Instantiate(SDL_GPUDevice *device)
-{
-  for (SDL_GPUTransferBuffer *&transfer_block : persistent_pool)
-    transfer_block =
-        CreateGPUTransferBuffer(device, TRANSFER_CAPACITY).release();
-}
-
-void GPUTransferBufferPool::Demolish(SDL_GPUDevice *device)
-{
-  for (SDL_GPUTransferBuffer *&transfer_block : persistent_pool)
-  {
-    SDL_ReleaseGPUTransferBuffer(device, transfer_block);
-    transfer_block = nullptr;
-  }
-}
-
-SDL_GPUTransferBuffer *
-GPUTransferBufferPool::GetBufferByIndex(std::int64_t block_idx)
-{
-  if (block_idx >= 0)
-  {
-    std::uint32_t dynamic_idx = static_cast<std::uint32_t>(block_idx);
-    return dynamic_pool[dynamic_idx].get();
-  }
-  std::uint32_t persistent_idx =
-      static_cast<std::uint32_t>(block_idx + PERSISTENT_POOL_LIMIT);
-  return persistent_pool[persistent_idx];
-}
-
-SDL_GPUTransferBufferLocation GPUTransferBufferPool::GetTransferBufferLocation()
-{
-  SDL_GPUTransferBufferLocation transfer_location{};
-  transfer_location.transfer_buffer = GetBufferByIndex(current_block_idx);
-  transfer_location.offset = static_cast<std::uint32_t>(current_block_offset);
-  return transfer_location;
-}
-
-void GPUTransferBufferPool::Clear()
-{
-  current_block_offset = 0;
-  current_block_idx = PERSISTENT_POOL_LIMIT * -1;
-  current_block = nullptr;
-  dynamic_pool.clear();
-}
-
-void *GPUTransferBufferPool::Allocate(SDL_GPUDevice *device,
-                                      std::uint32_t desired_size)
-{
-  if (desired_size > TRANSFER_CAPACITY)
-  {
-    dynamic_pool.push_back(CreateGPUTransferBuffer(device, desired_size));
-    current_block_idx = static_cast<std::int64_t>(dynamic_pool.size() - 1);
-    current_block_offset = desired_size;
-    current_block =
-        MapGPUTransferBuffer(device, dynamic_pool.back().get(), true);
-    return current_block.get();
-  }
-
-  if (not current_block)
-  {
-    SDL_GPUTransferBuffer *transfer_block = GetBufferByIndex(current_block_idx);
-    current_block = MapGPUTransferBuffer(device, transfer_block, true);
-  }
-
-  static constexpr std::size_t ALIGNMENT = 16;
-  std::size_t aligned_offset =
-      (current_block_offset + ALIGNMENT - 1) & ~(ALIGNMENT - 1);
-
-  if (aligned_offset + desired_size <= TRANSFER_CAPACITY)
-  {
-    current_block_offset = aligned_offset + desired_size;
-    std::byte *aliased_block = static_cast<std::byte *>(current_block.get());
-    return aliased_block + aligned_offset;
-  }
-
-  if (current_block_idx < -1)
-  {
-    const auto &persistent_block = persistent_pool[static_cast<std::uint32_t>(
-        ++current_block_idx + PERSISTENT_POOL_LIMIT)];
-    current_block = MapGPUTransferBuffer(device, persistent_block, true);
-    current_block_offset = desired_size;
-    return current_block.get();
-  }
-
-  current_block_idx = static_cast<std::int64_t>(dynamic_pool.size());
-  dynamic_pool.push_back(CreateGPUTransferBuffer(device, TRANSFER_CAPACITY));
-  const auto &dynamic_block =
-      dynamic_pool[static_cast<std::uint32_t>(current_block_idx)];
-  current_block = MapGPUTransferBuffer(device, dynamic_block.get(), true);
-  current_block_offset = desired_size;
-  return current_block.get();
-}
-
-struct GPUDevice
-{
-  SDL_GPUDevice *sdl_ptr;
-  void Instantiate();
-  void Demolish();
-};
-
-void GPUDevice::Instantiate()
-{
-  SDL_GPUVulkanOptions vulkan_options{};
-  vulkan_options.vulkan_api_version = VK_API_VERSION_1_3;
-
-  SDL_PropertiesID device_props = SDL_CreateProperties();
-  SDL_SetStringProperty(device_props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING,
-                        "vulkan");
-  SDL_SetBooleanProperty(device_props,
-                         SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, true);
-  SDL_SetBooleanProperty(
-      device_props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
-  SDL_SetPointerProperty(device_props,
-                         SDL_PROP_GPU_DEVICE_CREATE_VULKAN_OPTIONS_POINTER,
-                         &vulkan_options);
-  sdl_ptr = SDL_CreateGPUDeviceWithProperties(device_props);
-  SDL_DestroyProperties(device_props);
-
-  if (not sdl_ptr)
-    std::terminate();
-}
-
-void GPUDevice::Demolish()
-{
-  if (not sdl_ptr)
+  if (w == configured_w && h == configured_h)
     return;
-  if (not SDL_WaitForGPUIdle(sdl_ptr))
-  {
-    SDL_Log("SDL_WaitForGPUIdle failed: %s", SDL_GetError());
-    std::terminate();
-  }
-  SDL_DestroyGPUDevice(sdl_ptr);
+  WGPUSurfaceConfiguration config{};
+  config.device = device;
+  config.format = surface_format;
+  config.usage = WGPUTextureUsage_RenderAttachment;
+  config.width = static_cast<uint32_t>(w);
+  config.height = static_cast<uint32_t>(h);
+  config.alphaMode = WGPUCompositeAlphaMode_Auto;
+  config.presentMode = WGPUPresentMode_Fifo;
+  wgpuSurfaceConfigure(wgpu_surface, &config);
+  configured_w = w;
+  configured_h = h;
 }
 
-struct AppState
+void Application::Iterate()
 {
-  hb_font_t *harfbuzz_font;
+  ProcessEvents();
+  ConfigureWgpuSurface();
 
-  GPUDevice gpu_device;
-  GPUTransferBufferPool transfer_pool;
-  SDL_Window *main_window;
-  bool main_window_claimed;
-
-  std::vector<GlyphAtlasItem *> atlas_by_labels;
-  std::list<GlyphAtlasItem> atlas_items;
-
-  GlyphShapeItem *caption_one;
-  GlyphShapeItem *caption_two;
-  std::list<GlyphShapeItem> shape_items;
-
-  UniqueFreetypeGlyph GetFtGlyph(hb_codepoint_t glyphid, int phase);
-  const FT_Glyph_Metrics &GetFtMetricsForCodepoint(FT_ULong codepoint);
-
-  UniqueGPUTexture offscreen_texture;
-  UniqueGPUTexture selection_texture;
-  UniqueGPUTexture processed_texture;
-  std::uint32_t offscreen_w = 0, offscreen_h = 0;
-  double haitch_height = 0;
-
-  SelectionEventHandler selection_handler{this};
-  std::vector<std::array<double, 4>> selection_areas;
-  bool selection_areas_modified = false;
-
-  std::array<double, 4> marquee_rect{300.0, 0.0, 200.0, 200.0};
-
-  UniqueGPUSampler sampler;
-  UniqueGPUGraphicsPipeline swapchain_glyph_pipeline;
-  UniqueGPUGraphicsPipeline offscreen_glyph_pipeline;
-  UniqueGPUGraphicsPipeline selection_pipeline;
-  UniqueGPUGraphicsPipeline textured_rect_pipeline;
-  UniqueGPUGraphicsPipeline solid_rect_pipeline;
-  UniqueGPUComputePipeline difference_blend_pipeline;
-
-  UniqueGPUBuffer selection_rects;
-  std::uint32_t selection_rects_bytesize = 0;
-
-  void VerifySelectionBuffersCapacity(std::uint32_t num_selections);
-  void WriteSelectionAreasForTransfer();
-  void ReflowSelections();
-
-  std::vector<GPUCopyTask> gpu_copy_tasks;
-
-  SDL_AppResult Iterate() noexcept;
-  SDL_AppResult HandleEvent(SDL_Event *event) noexcept;
-
-  void Instantiate(FT_Library library);
-  void Demolish();
-
-  void RecordGPUCopies(SDL_GPUCommandBuffer *command_buffer);
-  void RecordGPURender(SDL_GPUCommandBuffer *command_buffer);
-};
-
-void AppState::Instantiate(FT_Library library)
-{
-  gpu_device.Instantiate();
-  main_window = CreateWindow("Hello GPU", static_cast<int>(INITIAL_WINDOW_W),
-                             static_cast<int>(INITIAL_WINDOW_H));
-  SetWindowMinimumSize(main_window, static_cast<int>(INITIAL_WINDOW_W),
-                       static_cast<int>(INITIAL_WINDOW_H));
-  if (not SDL_ClaimWindowForGPUDevice(gpu_device.sdl_ptr, main_window))
-    std::terminate();
-  main_window_claimed = true;
-
-  harfbuzz_font = CreateHarfbuzzFont(library, "assets/DejaVuSans.ttf", 10 * 64,
-                                     GetWindowDisplayScale(main_window));
-  hb_ft_font_set_load_flags(harfbuzz_font,
-                            FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT);
-  const FT_Glyph_Metrics &haitch_metrics = GetFtMetricsForCodepoint(72);
-  haitch_height = static_cast<double>(haitch_metrics.height) / 64.0;
-
-  sampler = CreateCommonGPUSampler(gpu_device.sdl_ptr);
-
-  selection_pipeline = CreateSelectionGPUGraphicsPipeline(gpu_device.sdl_ptr);
-  difference_blend_pipeline =
-      CreateDifferenceBlendGPUPipeline(gpu_device.sdl_ptr);
-  offscreen_glyph_pipeline = CreateGlyphGPUGraphicsPipeline(
-      gpu_device.sdl_ptr, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM);
-  SDL_GPUTextureFormat swapchain_texture_format =
-      SDL_GetGPUSwapchainTextureFormat(gpu_device.sdl_ptr, main_window);
-  swapchain_glyph_pipeline = CreateGlyphGPUGraphicsPipeline(
-      gpu_device.sdl_ptr, swapchain_texture_format);
-  textured_rect_pipeline = CreateTexturedRectGPUGraphicsPipeline(
-      gpu_device.sdl_ptr, swapchain_texture_format);
-  solid_rect_pipeline = CreateSolidRectGPUGraphicsPipeline(
-      gpu_device.sdl_ptr, swapchain_texture_format);
-
-  transfer_pool.Instantiate(gpu_device.sdl_ptr);
-}
-
-void AppState::Demolish()
-{
-  if (main_window_claimed)
-    SDL_ReleaseWindowFromGPUDevice(gpu_device.sdl_ptr, main_window);
-  if (main_window)
-    SDL_DestroyWindow(main_window);
-  gpu_device.Demolish();
-  if (harfbuzz_font)
-    hb_font_destroy(harfbuzz_font);
-}
-
-void AppState::RecordGPUCopies(SDL_GPUCommandBuffer *command_buffer)
-{
-  if (gpu_copy_tasks.empty())
+  WGPUSurfaceTexture surface_texture{};
+  wgpuSurfaceGetCurrentTexture(wgpu_surface, &surface_texture);
+  if (surface_texture.status !=
+          WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal &&
+      surface_texture.status !=
+          WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal)
     return;
-  UniqueGPUCopyPass copypass{SDL_BeginGPUCopyPass(command_buffer)};
-  for (const GPUCopyTask &copypassTask : gpu_copy_tasks)
-    copypassTask.visit(GPUCopyTaskVisitor{this, copypass.get()});
-  gpu_copy_tasks.clear();
+
+  WGPUTextureView view =
+      wgpuTextureCreateView(surface_texture.texture, nullptr);
+  WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
+
+  WGPURenderPassColorAttachment color_attachment{};
+  color_attachment.view = view;
+  color_attachment.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
+  color_attachment.loadOp = WGPULoadOp_Clear;
+  color_attachment.storeOp = WGPUStoreOp_Store;
+  color_attachment.clearValue = {0.1, 0.2, 0.4, 1.0};
+  WGPURenderPassDescriptor render_pass_descriptor{};
+  render_pass_descriptor.colorAttachmentCount = 1;
+  render_pass_descriptor.colorAttachments = &color_attachment;
+
+  WGPURenderPassEncoder render_pass =
+      wgpuCommandEncoderBeginRenderPass(encoder, &render_pass_descriptor);
+  wgpuRenderPassEncoderEnd(render_pass);
+  wgpuRenderPassEncoderRelease(render_pass);
+
+  WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(encoder, nullptr);
+  wgpuQueueSubmit(queue, 1, &cmd);
+  wgpuSurfacePresent(wgpu_surface);
+
+  wgpuCommandBufferRelease(cmd);
+  wgpuCommandEncoderRelease(encoder);
+  wgpuTextureViewRelease(view);
+  wgpuTextureRelease(surface_texture.texture);
 }
 
-void GPUCopyTaskVisitor::operator()(CopyGlyphVertices task) const
+int main(void)
 {
-  const GlyphShapeItem &si = *task.shape_item;
-  std::uint32_t buffer_size = static_cast<std::uint32_t>(
-      hb_buffer_get_length(si.harfbuzz_buffer) * sizeof(RectInstance));
-  SDL_GPUBufferRegion dst{
-      .buffer = si.rect_instances.get(), .offset = 0, .size = buffer_size};
-  SDL_UploadToGPUBuffer(copypass, &task.transfer_source, &dst, true);
-}
-
-void AppState::RecordGPURender(SDL_GPUCommandBuffer *command_buffer)
-{
-  GPURenderSequencer render_sequencer{this, command_buffer};
-  render_sequencer.swapchain_texture = WaitAndAcquireGPUSwapchainTexture(
-      command_buffer, main_window, &render_sequencer.swapchain_w,
-      &render_sequencer.swapchain_h);
-  if (not render_sequencer.swapchain_texture)
-    return;
-  if (selection_areas.empty())
-  {
-    render_sequencer.DrawScene(render_sequencer.swapchain_texture,
-                               swapchain_glyph_pipeline.get());
-    render_sequencer.DrawMarqueeTool();
-  }
-  else
-  {
-    render_sequencer.VerifyStorageTextures();
-    render_sequencer.DrawScene(offscreen_texture.get(),
-                               offscreen_glyph_pipeline.get());
-    render_sequencer.render_pass.reset();
-    render_sequencer.DrawSelectedAreas();
-    render_sequencer.render_pass.reset();
-    render_sequencer.BlendSelectedAreas();
-    render_sequencer.DrawProcessedImage();
-    render_sequencer.DrawMarqueeTool();
-  }
-}
-
-void GPURenderSequencer::DrawMarqueeTool()
-{
-  SDL_BindGPUGraphicsPipeline(render_pass.get(),
-                              app->solid_rect_pipeline.get());
-  RectImageUniform vertex_uniform{};
-  vertex_uniform.uv_rect[2] = 1.0f;
-  vertex_uniform.uv_rect[3] = 1.0f;
-
-  auto [marquee_x, marquee_y, marquee_w, marquee_h] = app->marquee_rect;
-  vertex_uniform.rect_position[0] = static_cast<float>(marquee_x);
-  vertex_uniform.rect_position[1] = static_cast<float>(swapchain_h) -
-                                    static_cast<float>(marquee_y + marquee_h);
-  vertex_uniform.rect_size[0] = static_cast<float>(marquee_w);
-  vertex_uniform.rect_size[1] = static_cast<float>(marquee_h);
-
-  vertex_uniform.viewport[0] = static_cast<float>(swapchain_w);
-  vertex_uniform.viewport[1] = static_cast<float>(swapchain_h);
-  SDL_PushGPUVertexUniformData(command_buffer, 0, &vertex_uniform,
-                               sizeof(RectImageUniform));
-  struct alignas(16) SolidUniform
-  {
-    float tint[4];
-  };
-  SolidUniform fragment_uniform{.tint = {1.0f, 1.0f, 1.0f, 0.5f}};
-  SDL_PushGPUFragmentUniformData(command_buffer, 0, &fragment_uniform,
-                                 sizeof(SolidUniform));
-  SDL_DrawGPUPrimitives(render_pass.get(), 4, 1, 0, 0);
-}
-
-void GPURenderSequencer::DrawProcessedImage()
-{
-  SDL_GPUColorTargetInfo target_info{};
-  target_info.texture = swapchain_texture;
-  target_info.load_op = SDL_GPU_LOADOP_DONT_CARE;
-  target_info.store_op = SDL_GPU_STOREOP_STORE;
-  render_pass = BeginGPURenderPass(command_buffer, &target_info);
-
-  SDL_BindGPUGraphicsPipeline(render_pass.get(),
-                              app->textured_rect_pipeline.get());
-  SDL_GPUTextureSamplerBinding sampler_binding{};
-  sampler_binding.texture = app->processed_texture.get();
-  sampler_binding.sampler = app->sampler.get();
-  SDL_BindGPUFragmentSamplers(render_pass.get(), 0, &sampler_binding, 1);
-
-  RectImageUniform vertex_uniform{};
-  vertex_uniform.uv_rect[2] = 1.0f;
-  vertex_uniform.uv_rect[3] = 1.0f;
-  vertex_uniform.rect_size[0] = static_cast<float>(app->offscreen_w);
-  vertex_uniform.rect_size[1] = static_cast<float>(app->offscreen_h);
-  vertex_uniform.rect_position[1] =
-      static_cast<float>(swapchain_h) - static_cast<float>(app->offscreen_h);
-  vertex_uniform.viewport[0] = static_cast<float>(swapchain_w);
-  vertex_uniform.viewport[1] = static_cast<float>(swapchain_h);
-  SDL_PushGPUVertexUniformData(command_buffer, 0, &vertex_uniform,
-                               sizeof(RectImageUniform));
-
-  SDL_DrawGPUPrimitives(render_pass.get(), 4, 1, 0, 0);
-}
-
-void GPURenderSequencer::DrawScene(SDL_GPUTexture *scene_texture,
-                                   SDL_GPUGraphicsPipeline *pipeline)
-{
-  SDL_GPUColorTargetInfo color_target{};
-  color_target.texture = scene_texture;
-  color_target.clear_color = {0.08f, 0.08f, 0.10f, 1.0f};
-  color_target.load_op = SDL_GPU_LOADOP_CLEAR;
-  color_target.store_op = SDL_GPU_STOREOP_STORE;
-  render_pass = BeginGPURenderPass(command_buffer, &color_target);
-
-  SDL_GPUViewport viewport{.x = 0,
-                           .y = 0,
-                           .w = static_cast<float>(swapchain_w),
-                           .h = static_cast<float>(swapchain_h),
-                           .min_depth = 0.0f,
-                           .max_depth = 1.0f};
-  SDL_SetGPUViewport(render_pass.get(), &viewport);
-  SDL_Rect scissor{0, 0, static_cast<int>(swapchain_w),
-                   static_cast<int>(swapchain_h)};
-  SDL_SetGPUScissor(render_pass.get(), &scissor);
-}
-
-void GPURenderSequencer::VerifyStorageTextures()
-{
-  bool offscreen_enough_w = app->offscreen_w >= swapchain_w;
-  bool offscreen_enough_h = app->offscreen_h >= swapchain_h;
-  if (offscreen_enough_w && offscreen_enough_h)
-    return;
-  if (not offscreen_enough_w)
-    app->offscreen_w =
-        std::max(1u << std::bit_width(swapchain_w), app->offscreen_w * 2u);
-  if (not offscreen_enough_h)
-    app->offscreen_h =
-        std::max(1u << std::bit_width(swapchain_h), app->offscreen_h * 2u);
-  GPUTextureCreateInfo offscreen_info{};
-  offscreen_info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-  offscreen_info.texture_w = app->offscreen_w;
-  offscreen_info.texture_h = app->offscreen_h;
-  offscreen_info.usage = SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ |
-                         SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
-  app->offscreen_texture =
-      CreateGPUTexture(app->gpu_device.sdl_ptr, offscreen_info);
-  GPUTextureCreateInfo selection_info{};
-  selection_info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-  selection_info.texture_w = app->offscreen_w;
-  selection_info.texture_h = app->offscreen_h;
-  selection_info.usage = SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ |
-                         SDL_GPU_TEXTUREUSAGE_COLOR_TARGET;
-  app->selection_texture =
-      CreateGPUTexture(app->gpu_device.sdl_ptr, selection_info);
-  GPUTextureCreateInfo processed_info{};
-  processed_info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
-  processed_info.texture_w = app->offscreen_w;
-  processed_info.texture_h = app->offscreen_h;
-  processed_info.usage =
-      SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_WRITE;
-  app->processed_texture =
-      CreateGPUTexture(app->gpu_device.sdl_ptr, processed_info);
-}
-
-void GPURenderSequencer::DrawSelectedAreas()
-{
-  SDL_GPUColorTargetInfo color_target{};
-  color_target.texture = app->selection_texture.get();
-  color_target.clear_color = {0.0f, 0.0f, 0.0f, 0.0f};
-  color_target.load_op = SDL_GPU_LOADOP_CLEAR;
-  color_target.store_op = SDL_GPU_STOREOP_STORE;
-  render_pass = BeginGPURenderPass(command_buffer, &color_target);
-
-  SDL_GPUViewport viewport{.x = 0,
-                           .y = 0,
-                           .w = static_cast<float>(swapchain_w),
-                           .h = static_cast<float>(swapchain_h),
-                           .min_depth = 0.0f,
-                           .max_depth = 1.0f};
-  SDL_SetGPUViewport(render_pass.get(), &viewport);
-  SDL_Rect scissor{0, 0, static_cast<int>(swapchain_w),
-                   static_cast<int>(swapchain_h)};
-  SDL_SetGPUScissor(render_pass.get(), &scissor);
-
-  SDL_BindGPUGraphicsPipeline(render_pass.get(), app->selection_pipeline.get());
-  SDL_GPUBufferBinding selection_binding{app->selection_rects.get(), 0};
-  SDL_BindGPUVertexBuffers(render_pass.get(), 0, &selection_binding, 1);
-
-  struct alignas(16) RectUniform
-  {
-    float viewport[2];
-    float translate[2];
-  };
-  RectUniform rect_uni{};
-  rect_uni.viewport[0] = static_cast<float>(swapchain_w);
-  rect_uni.viewport[1] = static_cast<float>(swapchain_h);
-  std::array<float, 2> tx{0, static_cast<float>(swapchain_h)};
-  std::memcpy(&rect_uni.translate, tx.data(), sizeof(RectUniform::translate));
-  SDL_PushGPUVertexUniformData(command_buffer, 0, &rect_uni,
-                               sizeof(RectUniform));
-
-  struct alignas(16) BoxUniform
-  {
-    float blend_color[4];
-    float radius;
-  };
-  BoxUniform box_uniform{.blend_color = {1.0f, 1.0f, 1.0f, 1.0f},
-                         .radius = 0.2f};
-  SDL_PushGPUFragmentUniformData(command_buffer, 0, &box_uniform,
-                                 sizeof(BoxUniform));
-
-  std::uint32_t num_instances =
-      static_cast<std::uint32_t>(app->selection_areas.size());
-  SDL_DrawGPUPrimitives(render_pass.get(), 4, num_instances, 0, 0);
-}
-
-void GPURenderSequencer::BlendSelectedAreas()
-{
-  SDL_GPUStorageTextureReadWriteBinding texture_rw{
-      .texture = app->processed_texture.get()};
-  UniqueGPUComputePass compute_pass =
-      BeginGPUComputePass(command_buffer, &texture_rw);
-
-  SDL_BindGPUComputePipeline(compute_pass.get(),
-                             app->difference_blend_pipeline.get());
-  std::array<SDL_GPUTexture *, 2> storage_textures{
-      app->offscreen_texture.get(), app->selection_texture.get()};
-  SDL_BindGPUComputeStorageTextures(
-      compute_pass.get(), 0, storage_textures.data(), storage_textures.size());
-
-  std::uint32_t ceiled_x{(swapchain_w + 7) / 8};
-  std::uint32_t ceiled_y{(swapchain_h + 7) / 8};
-  SDL_DispatchGPUCompute(compute_pass.get(), ceiled_x, ceiled_y, 1);
-}
-
-SDL_AppResult AppState::Iterate() noexcept
-{
-  if (selection_areas_modified && not selection_areas.empty())
-  {
-    ReflowSelections();
-    selection_areas_modified = false;
-  }
-  transfer_pool.current_block = nullptr;
-  EngagedGPUCommandBuffer command_buffer =
-      AcquireGPUCommandBuffer(gpu_device.sdl_ptr);
-  RecordGPUCopies(command_buffer.get());
-  RecordGPURender(command_buffer.get());
-  transfer_pool.Clear();
-  return SDL_APP_CONTINUE;
-}
-
-std::array<double, 4> GlyphShapeItem::GetBoundingBox() const noexcept
-{
-  static constexpr double PADDING_X = 1;
-  static constexpr double PADDING_Y = 4;
-  std::array<double, 4> bounding_box{};
-  std::get<0>(bounding_box) = translate_x + x_min - PADDING_X;
-  std::get<1>(bounding_box) = translate_y + y_max - PADDING_Y;
-  std::get<2>(bounding_box) = GetMeasuredW() + PADDING_X * 2;
-  std::get<3>(bounding_box) = GetMeasuredH() + PADDING_Y * 2;
-  return bounding_box;
-}
-
-void SelectionEventHandler::CopyDragState()
-{
-  double horz_a = std::ranges::min(drag_state->horz_segment),
-         horz_b = std::ranges::max(drag_state->horz_segment),
-         vert_a = std::ranges::min(drag_state->vert_segment),
-         vert_b = std::ranges::max(drag_state->vert_segment);
-  std::get<0>(app->marquee_rect) = horz_a;
-  std::get<1>(app->marquee_rect) = vert_a;
-  std::get<2>(app->marquee_rect) = horz_b - horz_a;
-  std::get<3>(app->marquee_rect) = vert_b - vert_a;
-}
-
-void SelectionEventHandler::HandleMouseButtonLDown(
-    const SDL_MouseButtonEvent &event)
-{
-  drag_state.emplace();
-  drag_state->horz_segment = {event.x, event.x};
-  drag_state->vert_segment = {event.y, event.y};
-  CopyDragState();
-}
-
-std::uint32_t GlyphShapeItem::FindCodepointOffset(double screenX) const
-{
-  std::size_t captionOffset{shape_str.size()};
-  for (const GlyphClusterSection &clusterSection : cluster_sections)
-  {
-    double clusterL = std::get<0>(clusterSection.geometries.front().bbox);
-    double clusterR = std::get<1>(clusterSection.geometries.back().bbox);
-    double numCodepoints =
-        static_cast<double>(clusterSection.codepoint_infos.size());
-    double clusterHorz = std::max(screenX, clusterL) - clusterL;
-    double approxCodepointIdx =
-        std::round(clusterHorz / (clusterR - clusterL) * numCodepoints);
-    if (approxCodepointIdx >= numCodepoints)
-      continue;
-    std::uint32_t codepointIdx = static_cast<std::uint32_t>(approxCodepointIdx);
-    const CodepointInfo &codepointInfo =
-        clusterSection.codepoint_infos.at(codepointIdx);
-    captionOffset = codepointInfo.byte_offset;
-    break;
-  }
-  return static_cast<std::uint32_t>(captionOffset);
-}
-
-std::pair<std::uint32_t, double>
-GlyphShapeItem::FindClusterOffset(std::uint32_t textOffset) const
-{
-  std::pair<std::uint32_t, double> clusterOffset{};
-  for (const auto &[enumerationIdx, clusterSection] :
-       cluster_sections | std::views::enumerate)
-  {
-    auto findPred = [textOffset](std::uint32_t offset)
-    { return offset == textOffset; };
-    auto codepointIt = std::ranges::find_if(
-        clusterSection.codepoint_infos, findPred, &CodepointInfo::byte_offset);
-    const std::span<const CodepointInfo> &codepointInfos =
-        clusterSection.codepoint_infos;
-    auto &[clusterIndex, normalT] = clusterOffset;
-    clusterIndex = static_cast<std::uint32_t>(enumerationIdx);
-    normalT = static_cast<double>(codepointIt - codepointInfos.begin()) /
-              static_cast<double>(codepointInfos.size());
-    if (codepointIt != codepointInfos.end())
-      break;
-  }
-  return clusterOffset;
-}
-
-void SelectionEventHandler::HandleMouseButtonLUp(
-    const SDL_MouseButtonEvent &event)
-{
-  if (not drag_state.has_value())
-    return;
-  drag_state.reset();
-}
-
-void SelectionEventHandler::HandleMouseMotion(const SDL_MouseMotionEvent &event)
-{
-  if (not drag_state.has_value())
-    return;
-  std::get<1>(drag_state->horz_segment) = event.x;
-  std::get<1>(drag_state->vert_segment) = event.y;
-  CopyDragState();
-}
-
-SDL_AppResult AppState::HandleEvent(SDL_Event *event) noexcept
-{
-  switch (event->type)
-  {
-  case SDL_EVENT_MOUSE_BUTTON_DOWN:
-    if (event->button.button == 1)
-      selection_handler.HandleMouseButtonLDown(event->button);
-    return SDL_APP_CONTINUE;
-
-  case SDL_EVENT_MOUSE_BUTTON_UP:
-    if (event->button.button == 1)
-      selection_handler.HandleMouseButtonLUp(event->button);
-    return SDL_APP_CONTINUE;
-
-  case SDL_EVENT_MOUSE_MOTION:
-    selection_handler.HandleMouseMotion(event->motion);
-    return SDL_APP_CONTINUE;
-
-  case SDL_EVENT_WINDOW_RESIZED:
-  {
-    caption_one->translate_x = 0.5 * static_cast<double>(event->window.data1) -
-                               caption_one->GetMeasuredW() * 0.5;
-    caption_one->translate_y =
-        5.0 / 12.0 * static_cast<double>(event->window.data2) -
-        caption_one->GetMeasuredH() * 0.5;
-
-    caption_two->translate_x = 0.5 * static_cast<double>(event->window.data1) -
-                               caption_two->GetMeasuredW() * 0.5;
-    caption_two->translate_y =
-        7.0 / 12.0 * static_cast<double>(event->window.data2) -
-        caption_two->GetMeasuredH() * 0.5;
-    return SDL_APP_CONTINUE;
-  }
-
-  case SDL_EVENT_QUIT:
-    return SDL_APP_SUCCESS;
-
-  default:
-    return SDL_APP_CONTINUE;
-  }
-}
-
-bool GlyphShapeItem::VerifyAtlasCache()
-{
-  std::span<hb_glyph_info_t> glyph_infos{
-      hb_buffer_get_glyph_infos(harfbuzz_buffer, nullptr),
-      hb_buffer_get_length(harfbuzz_buffer)};
-  bool ever_inserted{};
-  for (const auto &[step, glyph_info] :
-       std::views::zip(glyph_steps, glyph_infos))
-  {
-    const GlyphCacheLabel atlas_label{glyph_info.codepoint,
-                                      step.subpixel_phase};
-    if (std::ranges::binary_search(app->atlas_by_labels, atlas_label, {},
-                                   &GlyphAtlasItem::cache_label))
-      continue;
-    UniqueFreetypeGlyph ftglyph =
-        app->GetFtGlyph(glyph_info.codepoint, step.subpixel_phase);
-    const FT_Bitmap &bitmap = AsBitmapGlyph(ftglyph.get())->bitmap;
-    if (bitmap.width == 0 || bitmap.rows == 0)
-      continue;
-    FT_Face ftface = hb_ft_font_get_ft_face(app->harfbuzz_font);
-
-    GlyphAtlasItem &atlas_item = app->atlas_items.emplace_back();
-    atlas_item.cache_label = atlas_label;
-    atlas_item.lsb_delta = static_cast<double>(ftface->glyph->lsb_delta) / 64.0;
-    atlas_item.rsb_delta = static_cast<double>(ftface->glyph->rsb_delta) / 64.0;
-    atlas_item.ftglyph = std::move(ftglyph);
-
-    std::vector<GlyphAtlasItem *>::iterator atlas_item_before =
-        std::ranges::lower_bound(app->atlas_by_labels, atlas_label, {},
-                                 &GlyphAtlasItem::cache_label);
-    app->atlas_by_labels.insert(atlas_item_before, std::addressof(atlas_item));
-    ever_inserted = true;
-  }
-  return ever_inserted;
-}
-
-void GlyphShapeItem::CreateRectInstancesBuffer()
-{
-  std::uint32_t desired_size = static_cast<std::uint32_t>(
-      hb_buffer_get_length(harfbuzz_buffer) * sizeof(RectInstance));
-  if (rect_instances_size == desired_size)
-    return;
-  rect_instances_size = desired_size;
-  SDL_GPUBufferCreateInfo buffer_info{.usage = SDL_GPU_BUFFERUSAGE_VERTEX,
-                                      .size = rect_instances_size};
-  rect_instances = CreateGPUBuffer(app->gpu_device.sdl_ptr, &buffer_info);
-}
-
-constexpr double MAX_SAFE_INTEGER = std::ldexp(1.0, 53) - 1;
-constexpr double MIN_SAFE_INTEGER = -1.0 * MAX_SAFE_INTEGER;
-
-std::array<double, 4>
-GlyphShapeItem::MeasureText(std::pair<std::uint32_t, double> start,
-                            std::pair<std::uint32_t, double> final,
-                            bool finalBound) const
-{
-  std::array<double, 4> textMetrics{};
-  auto &[textL, textR, textT, textB] = textMetrics;
-  textL = MAX_SAFE_INTEGER, textR = MIN_SAFE_INTEGER;
-  textT = MAX_SAFE_INTEGER, textB = MIN_SAFE_INTEGER;
-  const auto [clusterStart, codepointStart] = start;
-  const auto [clusterFinal, codepointFinal] = final;
-  std::uint32_t sectionsLen =
-      static_cast<std::uint32_t>(cluster_sections.size());
-  std::uint32_t clusterEnd = finalBound ? clusterFinal + 1 : sectionsLen;
-  std::span queriedSections{cluster_sections.begin() + clusterStart,
-                            cluster_sections.begin() + clusterEnd};
-  for (const auto &[enumerationIdx, clusterSection] :
-       queriedSections | std::views::enumerate)
-  {
-    std::uint32_t clusterIdx =
-        clusterStart + static_cast<std::uint32_t>(enumerationIdx);
-    auto first_geometry = clusterSection.geometries.cbegin();
-    auto final_geometry = clusterSection.geometries.crbegin();
-    double clusterL = std::get<0>(first_geometry->bbox);
-    double clusterR = std::get<0>(final_geometry->bbox) + final_geometry->w;
-    if (first_geometry->atlas_item)
-    {
-      FT_BitmapGlyph bitmap_glyph =
-          AsBitmapGlyph(first_geometry->atlas_item->ftglyph.get());
-      clusterL -= std::max(static_cast<double>(bitmap_glyph->left), 0.0);
-    }
-    double clusterT{MAX_SAFE_INTEGER};
-    for (const GlyphGeometry &geometry : clusterSection.geometries)
-      clusterT = std::min(clusterT, std::get<2>(geometry.bbox));
-    double clusterB{MIN_SAFE_INTEGER};
-    for (const GlyphGeometry &geometry : clusterSection.geometries)
-      clusterB = std::max(clusterB, std::get<3>(geometry.bbox));
-    double normalStart = clusterIdx == clusterStart ? codepointStart : 0;
-    double normalFinal =
-        finalBound && clusterIdx == clusterFinal ? codepointFinal : 1;
-    textL = std::min(textL, std::lerp(clusterL, clusterR, normalStart));
-    textR = std::max(textR, std::lerp(clusterL, clusterR, normalFinal));
-    if (normalFinal == 0)
-      break;
-    textT = std::min(textT, clusterT);
-    textB = std::max(textB, clusterB);
-  }
-  return textMetrics;
-}
-
-std::generator<GlyphCaretStep> GlyphShapeItem::EmitGlyphSteps()
-{
-  unsigned int buffer_len = hb_buffer_get_length(harfbuzz_buffer);
-  std::span<const hb_glyph_position_t> positions{
-      hb_buffer_get_glyph_positions(harfbuzz_buffer, nullptr), buffer_len};
-  GlyphCaretStep step{};
-  auto GetPositionInPixels = [](hb_position_t pos) -> double
-  {
-    constexpr double GLYPH_POSITION_UNIT = 1.0 / 64.0;
-    return static_cast<double>(pos) * GLYPH_POSITION_UNIT;
-  };
-  for (const hb_glyph_position_t &position : positions)
-  {
-    step.horz_offset = GetPositionInPixels(position.x_offset);
-    step.horz_position = step.pen_position + step.horz_offset;
-    constexpr int SUBPIXEL_PHASE_COUNT = 4;
-    double phase = (step.horz_position - std::trunc(step.horz_position)) *
-                   static_cast<double>(SUBPIXEL_PHASE_COUNT);
-    step.subpixel_phase = static_cast<int>(std::round(phase));
-    step.vert_offset = GetPositionInPixels(position.y_offset);
-    step.pen_advance = GetPositionInPixels(position.x_advance);
-    co_yield step;
-    step.pen_position += step.pen_advance;
-  }
-}
-
-void GlyphShapeItem::PopulateGlyphGeometries()
-{
-  std::span<const hb_glyph_info_t> glyph_infos{
-      hb_buffer_get_glyph_infos(harfbuzz_buffer, nullptr),
-      hb_buffer_get_length(harfbuzz_buffer)};
-  for (const auto &[step, glyph_info] :
-       std::views::zip(glyph_steps, glyph_infos))
-  {
-    const GlyphCacheLabel atlas_label{glyph_info.codepoint,
-                                      step.subpixel_phase};
-    if (not std::ranges::binary_search(app->atlas_by_labels, atlas_label, {},
-                                       &GlyphAtlasItem::cache_label))
-    {
-      GlyphGeometry geometry{};
-      bool behind =
-          glyph_geometries.size() > 0 && glyph_geometries.back().atlas_item;
-      geometry.w = step.pen_advance;
-      geometry.h = behind ? glyph_geometries.back().h : app->haitch_height;
-
-      std::get<0>(geometry.bbox) = step.pen_position;
-      std::get<1>(geometry.bbox) = step.pen_position + geometry.w;
-      std::get<2>(geometry.bbox) = -1.0 * geometry.h;
-
-      glyph_geometries.push_back(geometry);
-      continue;
-    }
-    GlyphGeometry geometry{};
-    geometry.atlas_item = *std::ranges::lower_bound(
-        app->atlas_by_labels, atlas_label, {}, &GlyphAtlasItem::cache_label);
-
-    FT_BitmapGlyph bitmap_glyph =
-        AsBitmapGlyph(geometry.atlas_item->ftglyph.get());
-    geometry.w = static_cast<double>(bitmap_glyph->bitmap.width);
-    geometry.h = static_cast<double>(bitmap_glyph->bitmap.rows);
-
-    std::get<0>(geometry.bbox) = std::trunc(step.horz_position) +
-                                 static_cast<double>(bitmap_glyph->left);
-    std::get<1>(geometry.bbox) = step.pen_advance + std::get<0>(geometry.bbox);
-    std::get<2>(geometry.bbox) =
-        step.vert_offset - static_cast<double>(bitmap_glyph->top);
-    std::get<3>(geometry.bbox) = std::get<2>(geometry.bbox) + geometry.h;
-
-    glyph_geometries.push_back(geometry);
-  }
-}
-
-std::vector<GlyphClusterSection> GlyphShapeItem::MakeClusterSections()
-{
-  const hb_glyph_info_t *glyphInfos =
-      hb_buffer_get_glyph_infos(harfbuzz_buffer, nullptr);
-  using BufferPair = std::pair<std::uint32_t, const GlyphGeometry *>;
-  std::vector<BufferPair> bufferPairs{};
-  for (std::size_t i{}; i < glyph_geometries.size(); ++i)
-    bufferPairs.emplace_back(glyphInfos[i].cluster,
-                             glyph_geometries.data() + i);
-
-  std::vector<std::span<BufferPair>> clusterSpans{};
-  auto clusterPredicate = [](const BufferPair &infoA, const BufferPair &infoB)
-  { return infoA.first == infoB.first; };
-  for (const auto &clusterChunk :
-       bufferPairs | std::views::chunk_by(clusterPredicate))
-    clusterSpans.emplace_back(clusterChunk);
-
-  auto projectAdjacent = [this](const auto &clusterAdjacent)
-  {
-    const auto &[spanA, spanB] = clusterAdjacent;
-    auto codepointItA = std::ranges::lower_bound(
-        codepoint_infos, spanA.front().first, std::ranges::less{},
-        &CodepointInfo::byte_offset);
-    auto codepointItB = std::ranges::lower_bound(
-        codepoint_infos, spanB.front().first, std::ranges::less{},
-        &CodepointInfo::byte_offset);
-    GlyphClusterSection clusterSection{};
-    clusterSection.cluster = spanA.front().first;
-    clusterSection.codepoint_infos = {codepointItA, codepointItB};
-    clusterSection.geometries = {spanA.front().second, spanA.size()};
-    return clusterSection;
-  };
-  auto sectionsHead = clusterSpans | std::views::pairwise |
-                      std::views::transform(projectAdjacent);
-
-  auto projectTrailing = [this](const std::span<BufferPair> &clusterSpan)
-  {
-    auto codepointIt = std::ranges::lower_bound(
-        codepoint_infos, clusterSpan.front().first, std::ranges::less{},
-        &CodepointInfo::byte_offset);
-    GlyphClusterSection clusterSection{};
-    clusterSection.cluster = clusterSpan.front().first;
-    clusterSection.codepoint_infos = {codepointIt, codepoint_infos.end()};
-    clusterSection.geometries = {clusterSpan.front().second,
-                                 clusterSpan.size()};
-    return clusterSection;
-  };
-  auto sectionsTail = clusterSpans | std::views::reverse | std::views::take(1) |
-                      std::views::transform(projectTrailing);
-
-  std::ranges::concat_view sectionsAll{sectionsHead, sectionsTail};
-  return {std::from_range, sectionsAll};
-}
-
-UniqueFreetypeGlyph AppState::GetFtGlyph(hb_codepoint_t glyphid, int phase)
-{
-  FT_Error errcode{};
-  FT_Face face = hb_ft_font_get_ft_face(harfbuzz_font);
-  errcode =
-      FT_Load_Glyph(face, glyphid, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT);
-  if (errcode)
-    std::terminate();
-  FT_Glyph glyph{};
-  errcode = FT_Get_Glyph(face->glyph, &glyph);
-  if (errcode)
-    std::terminate();
-  const FT_Vector origin{static_cast<FT_Pos>(phase) * 16, 0};
-  errcode = FT_Glyph_To_Bitmap(&glyph, FT_RENDER_MODE_NORMAL, &origin, 1);
-  if (errcode)
-    std::terminate();
-  return UniqueFreetypeGlyph{glyph};
-}
-
-const FT_Glyph_Metrics &AppState::GetFtMetricsForCodepoint(FT_ULong codepoint)
-{
-  FT_Error errcode{};
-  FT_Face face = hb_ft_font_get_ft_face(harfbuzz_font);
-  errcode = FT_Load_Char(face, codepoint, FT_LOAD_DEFAULT | FT_LOAD_NO_SCALE);
-  if (errcode)
-    std::terminate();
-  return face->glyph->metrics;
-}
-
-bool GlyphShapeItem::ReshapeText()
-{
-  hb_buffer_reset(harfbuzz_buffer);
-  hb_buffer_add_utf8(harfbuzz_buffer, shape_str.data(),
-                     static_cast<int>(shape_str.size()), 0,
-                     static_cast<int>(shape_str.size()));
-  hb_buffer_guess_segment_properties(harfbuzz_buffer);
-  hb_shape(app->harfbuzz_font, harfbuzz_buffer, nullptr, 0);
-  codepoint_infos = {std::from_range, EmitCodepointInfo(shape_str)};
-  glyph_steps = {std::from_range, EmitGlyphSteps()};
-  return VerifyAtlasCache();
-}
-
-void GlyphShapeItem::ReflowText()
-{
-  glyph_geometries.clear();
-  PopulateGlyphGeometries();
-  cluster_sections = MakeClusterSections();
-  std::tie(x_min, x_max, y_min, y_max) = MeasureText({}, {}, false);
-}
-
-void GPUCopyTaskVisitor::operator()(CopySelectionAreas task) const
-{
-  SDL_GPUBufferRegion destination{};
-  destination.buffer = app->selection_rects.get();
-  destination.size = task.num_selections * sizeof(RectInstance);
-  SDL_UploadToGPUBuffer(copypass, &task.transfer_source, &destination, true);
-}
-
-void AppState::ReflowSelections()
-{
-  std::uint32_t num_selections =
-      static_cast<std::uint32_t>(selection_areas.size());
-  VerifySelectionBuffersCapacity(num_selections);
-  WriteSelectionAreasForTransfer();
-  CopySelectionAreas task{};
-  task.num_selections = num_selections;
-  task.transfer_source = transfer_pool.GetTransferBufferLocation();
-  task.transfer_source.offset -=
-      static_cast<std::uint32_t>(num_selections * sizeof(RectInstance));
-  gpu_copy_tasks.push_back(task);
-}
-
-void AppState::VerifySelectionBuffersCapacity(std::uint32_t num_selections)
-{
-  std::uint32_t desired_size = num_selections * sizeof(RectInstance);
-  if (desired_size == selection_rects_bytesize)
-    return;
-  selection_rects_bytesize = desired_size;
-  SDL_GPUBufferCreateInfo buffer_info{.usage = SDL_GPU_BUFFERUSAGE_VERTEX,
-                                      .size = selection_rects_bytesize};
-  selection_rects = CreateGPUBuffer(gpu_device.sdl_ptr, &buffer_info);
-}
-
-void AppState::WriteSelectionAreasForTransfer()
-{
-  RectInstance *selection_transfer = static_cast<RectInstance *>(
-      transfer_pool.Allocate(gpu_device.sdl_ptr, selection_rects_bytesize));
-  for (const std::array<double, 4> &selection_area : selection_areas)
-  {
-    auto [rect_x, rect_y, rect_w, rect_h] = selection_area;
-    RectInstance rect_instance{};
-    rect_instance.rect_position[0] = static_cast<float>(rect_x);
-    rect_instance.rect_position[1] =
-        -1.0f * static_cast<float>(rect_y + rect_h);
-    rect_instance.rect_size[0] = static_cast<float>(rect_w);
-    rect_instance.rect_size[1] = static_cast<float>(rect_h);
-    rect_instance.uv_rect[2] = 1.0f;
-    rect_instance.uv_rect[3] = 1.0f;
-    auto selection_idx =
-        std::ranges::distance(selection_areas.data(), &selection_area);
-    std::memcpy(selection_transfer + selection_idx, &rect_instance,
-                sizeof(RectInstance));
-  }
-}
-
-SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
-{
-  if (not SDL_InitSubSystem(SDL_INIT_VIDEO))
-  {
-    SDL_Log("SDL_Init_Subsystem failed: %s", SDL_GetError());
-    return SDL_APP_FAILURE;
-  }
-  if (FT_Init_FreeType(&globalFTLibrary))
-  {
-    SDL_Log("FT_Init_FreeType failed!");
-    return SDL_APP_FAILURE;
-  }
-  std::allocator<AppState> allocator{};
-  AppState *app = allocator.allocate(1);
-  std::construct_at(app);
-  *appstate = app;
-  app->Instantiate(globalFTLibrary);
-
-  app->caption_one = std::addressof(app->shape_items.emplace_back(app));
-  app->caption_one->Instantiate();
-  app->caption_one->shape_str = "Hello figure kerning Text";
-  app->caption_one->ReshapeText();
-
-  app->caption_two = std::addressof(app->shape_items.emplace_back(app));
-  app->caption_two->Instantiate();
-  app->caption_two->shape_str = "The quick brown fox jumps over the lazy dog.";
-  app->caption_two->ReshapeText();
-
-  for (GlyphShapeItem &shape_item : app->shape_items)
-    shape_item.ReflowText();
-
-  auto [windowW, windowH] = GetWindowSizeInPixels(app->main_window);
-  app->caption_one->translate_x = 0.5 * static_cast<double>(windowW) -
-                                  0.5 * app->caption_one->GetMeasuredW();
-  app->caption_one->translate_y = 5.0 / 12.0 * static_cast<double>(windowH) -
-                                  0.5 * app->caption_one->GetMeasuredH();
-  app->caption_two->translate_x = 0.5 * static_cast<double>(windowW) -
-                                  0.5 * app->caption_two->GetMeasuredW();
-  app->caption_two->translate_y = 7.0 / 12.0 * static_cast<double>(windowH) -
-                                  0.5 * app->caption_two->GetMeasuredH();
-
-  return SDL_APP_CONTINUE;
-}
-
-void SDL_AppQuit(void *appstate, SDL_AppResult result)
-{
-  AppState *app = static_cast<AppState *>(appstate);
-  app->transfer_pool.Demolish(app->gpu_device.sdl_ptr);
-  for (GlyphShapeItem &shape_item : app->shape_items)
-    shape_item.Demolish();
-  std::destroy_at(app);
-  app->Demolish();
-  std::allocator<AppState> allocator{};
-  allocator.deallocate(app, 1);
-  if (globalFTLibrary)
-  {
-    FT_Done_FreeType(globalFTLibrary);
-    globalFTLibrary = nullptr;
-  }
-  SDL_QuitSubSystem(SDL_INIT_VIDEO);
-}
-
-SDL_AppResult SDL_AppIterate(void *appstate)
-{
-  AppState *app = static_cast<AppState *>(appstate);
-  return app->Iterate();
-}
-
-SDL_AppResult SDL_AppEvent(void *appstate, SDL_Event *event)
-{
-  AppState *app = static_cast<AppState *>(appstate);
-  return app->HandleEvent(event);
+  Application app{};
+  app.Run();
+  return 0;
 }
