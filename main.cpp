@@ -14,6 +14,8 @@ struct Application
   wl_surface *surface = nullptr;
   xdg_surface *xdgsurface = nullptr;
   xdg_toplevel *toplevel = nullptr;
+  wl_callback *frame_callback = nullptr;
+  bool frame_ready = true;
 
   WGPUInstance instance = nullptr;
   WGPUSurface wgpu_surface = nullptr;
@@ -34,6 +36,17 @@ struct Application
   void ConfigureWgpuSurface();
   void Iterate();
   void Cleanup();
+};
+
+static void FrameDone(void *data, wl_callback *callback, uint32_t time)
+{
+  Application *app = static_cast<Application *>(data);
+  wl_callback_destroy(callback);
+  app->frame_callback = nullptr;
+  app->frame_ready = true;
+}
+static const wl_callback_listener frame_listener = {
+    .done = FrameDone,
 };
 
 void Application::HandleRegistryGlobal(wl_registry *registry,
@@ -69,6 +82,8 @@ void Application::Cleanup()
   if (instance)
     wgpuInstanceRelease(instance);
 
+  if (frame_callback)
+    wl_callback_destroy(frame_callback);
   if (toplevel)
     xdg_toplevel_destroy(toplevel);
   if (xdgsurface)
@@ -242,9 +257,9 @@ void Application::ProcessEvents()
 
   std::array<pollfd, 1> poll_items{
       pollfd{.fd = wl_display_get_fd(display), .events = POLLIN}};
-  constexpr int POLL_TIMEOUT_MS = 0;
+  int timeout_ms = frame_ready ? 0 : -1;
 
-  if (poll(poll_items.data(), poll_items.size(), POLL_TIMEOUT_MS) > 0)
+  if (poll(poll_items.data(), poll_items.size(), timeout_ms) > 0)
     wl_display_read_events(display);
   else
     wl_display_cancel_read(display);
@@ -263,7 +278,7 @@ void Application::ConfigureWgpuSurface()
   config.width = static_cast<uint32_t>(w);
   config.height = static_cast<uint32_t>(h);
   config.alphaMode = WGPUCompositeAlphaMode_Auto;
-  config.presentMode = WGPUPresentMode_Fifo;
+  config.presentMode = WGPUPresentMode_Mailbox;
   wgpuSurfaceConfigure(wgpu_surface, &config);
   configured_w = w;
   configured_h = h;
@@ -281,6 +296,10 @@ void Application::Iterate()
       surface_texture.status !=
           WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal)
     return;
+
+  frame_ready = false;
+  frame_callback = wl_surface_frame(surface);
+  wl_callback_add_listener(frame_callback, &frame_listener, this);
 
   WGPUTextureView view =
       wgpuTextureCreateView(surface_texture.texture, nullptr);
