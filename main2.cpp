@@ -23,13 +23,11 @@ struct Application
   WGPUTextureFormat surface_format = WGPUTextureFormat_Undefined;
 
   int w = 800, h = 600;
-  bool configured = false;
-  bool needs_resize = false;
+  int configured_w = 0, configured_h = 0;
   bool running = true;
 
   void HandleRegistryGlobal(wl_registry *registry, uint32_t global_id,
                             const char *protocol, uint32_t version);
-  void ConfigureWgpuSurface();
 
   void Run();
   void Iterate();
@@ -97,14 +95,13 @@ static const xdg_wm_base_listener wm_base_listener = {
 static void xdg_toplevel_configure(void *data, xdg_toplevel *toplevel,
                                    int32_t w, int32_t h, wl_array *states)
 {
-  Application *state = static_cast<Application *>(data);
-  int new_w = w > 0 ? w : 800;
-  int new_h = h > 0 ? h : 600;
-  if (new_w != state->w || new_h != state->h)
+  Application *app = static_cast<Application *>(data);
+  int new_w = w > 0 ? w : app->w;
+  int new_h = h > 0 ? h : app->h;
+  if (new_w != app->w || new_h != app->h)
   {
-    state->w = new_w;
-    state->h = new_h;
-    state->needs_resize = true;
+    app->w = new_w;
+    app->h = new_h;
   }
 }
 static void xdg_toplevel_close(void *data, xdg_toplevel *toplevel)
@@ -116,21 +113,6 @@ static const xdg_toplevel_listener toplevel_listener = {
     .configure = xdg_toplevel_configure,
     .close = xdg_toplevel_close,
 };
-
-void Application::ConfigureWgpuSurface()
-{
-  WGPUSurfaceConfiguration config{
-      .device = device,
-      .format = surface_format,
-      .usage = WGPUTextureUsage_RenderAttachment,
-      .width = static_cast<uint32_t>(w),
-      .height = static_cast<uint32_t>(h),
-      .alphaMode = WGPUCompositeAlphaMode_Auto,
-      .presentMode = WGPUPresentMode_Fifo,
-  };
-  wgpuSurfaceConfigure(wgpu_surface, &config);
-  needs_resize = false;
-}
 
 void Application::Run()
 {
@@ -161,17 +143,19 @@ void Application::Run()
   /* Create surface and assign the xdg_toplevel role */
   surface = wl_compositor_create_surface(compositor);
   xdgsurface = xdg_wm_base_get_xdg_surface(wm_base, surface);
+
+  bool configured = false;
   auto xdg_surface_configure = [](void *data, xdg_surface *xdgsurface,
                                   uint32_t serial) -> void
   {
-    Application *state = static_cast<Application *>(data);
     xdg_surface_ack_configure(xdgsurface, serial);
-    state->configured = true;
+    bool *configured = static_cast<bool *>(data);
+    *configured = true;
   };
   const xdg_surface_listener xdgsurface_listener = {
       .configure = xdg_surface_configure,
   };
-  xdg_surface_add_listener(xdgsurface, &xdgsurface_listener, this);
+  xdg_surface_add_listener(xdgsurface, &xdgsurface_listener, &configured);
 
   toplevel = xdg_surface_get_toplevel(xdgsurface);
   xdg_toplevel_add_listener(toplevel, &toplevel_listener, this);
@@ -179,7 +163,9 @@ void Application::Run()
 
   /* Initial empty commit to trigger the compositor's configure event */
   wl_surface_commit(surface);
-  wl_display_roundtrip(display);
+  while (not configured && wl_display_dispatch(display) != -1)
+  {
+  }
 
   std::array<WGPUInstanceFeatureName, 1> features{
       WGPUInstanceFeatureName_TimedWaitAny};
@@ -249,7 +235,6 @@ void Application::Run()
   surface_format = caps.formats[0];
   wgpuSurfaceCapabilitiesFreeMembers(caps);
 
-  ConfigureWgpuSurface();
   while (running)
     Iterate();
   Cleanup();
@@ -259,9 +244,7 @@ void Application::Iterate()
 {
   /* Process all pending Wayland events without blocking */
   while (wl_display_prepare_read(display) != 0)
-  {
     wl_display_dispatch_pending(display);
-  }
   wl_display_flush(display);
 
   pollfd pfd = {.fd = wl_display_get_fd(display), .events = POLLIN};
@@ -269,24 +252,29 @@ void Application::Iterate()
     wl_display_read_events(display);
   else
     wl_display_cancel_read(display);
-
   wl_display_dispatch_pending(display);
 
-  if (not configured)
-    return;
-  if (needs_resize)
-    ConfigureWgpuSurface();
-
+  if (w != configured_w || h != configured_h)
+  {
+    WGPUSurfaceConfiguration config{};
+    config.device = device;
+    config.format = surface_format;
+    config.usage = WGPUTextureUsage_RenderAttachment;
+    config.width = static_cast<uint32_t>(w);
+    config.height = static_cast<uint32_t>(h);
+    config.alphaMode = WGPUCompositeAlphaMode_Auto;
+    config.presentMode = WGPUPresentMode_Fifo;
+    wgpuSurfaceConfigure(wgpu_surface, &config);
+    configured_w = w;
+    configured_h = h;
+  }
   WGPUSurfaceTexture surface_texture{};
   wgpuSurfaceGetCurrentTexture(wgpu_surface, &surface_texture);
   if (surface_texture.status !=
           WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal &&
       surface_texture.status !=
           WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal)
-  {
-    needs_resize = true;
     return;
-  }
 
   WGPUTextureView view =
       wgpuTextureCreateView(surface_texture.texture, nullptr);
