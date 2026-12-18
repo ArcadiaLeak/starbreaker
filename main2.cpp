@@ -90,17 +90,6 @@ static const xdg_wm_base_listener wm_base_listener = {
     .ping = xdg_wm_base_ping,
 };
 
-static void xdg_surface_configure(void *data, xdg_surface *xdgsurface,
-                                  uint32_t serial)
-{
-  Application *state = static_cast<Application *>(data);
-  xdg_surface_ack_configure(xdgsurface, serial);
-  state->configured = true;
-}
-static const xdg_surface_listener xdg_surface_listener = {
-    .configure = xdg_surface_configure,
-};
-
 static void xdg_toplevel_configure(void *data, xdg_toplevel *toplevel,
                                    int32_t w, int32_t h, wl_array *states)
 {
@@ -151,7 +140,7 @@ int main(void)
 
   app.registry = wl_display_get_registry(app.display);
   auto registry_global = [](void *data, wl_registry *registry, uint32_t name,
-                            const char *interface, uint32_t version)
+                            const char *interface, uint32_t version) -> void
   {
     Application *app = static_cast<Application *>(data);
     app->HandleRegistryGlobal(registry, name, interface, version);
@@ -176,7 +165,17 @@ int main(void)
   /* 2. Create surface and assign the xdg_toplevel role */
   app.surface = wl_compositor_create_surface(app.compositor);
   app.xdgsurface = xdg_wm_base_get_xdg_surface(app.wm_base, app.surface);
-  xdg_surface_add_listener(app.xdgsurface, &xdg_surface_listener, &app);
+  auto xdg_surface_configure = [](void *data, xdg_surface *xdgsurface,
+                                  uint32_t serial) -> void
+  {
+    Application *state = static_cast<Application *>(data);
+    xdg_surface_ack_configure(xdgsurface, serial);
+    state->configured = true;
+  };
+  const xdg_surface_listener xdgsurface_listener = {
+      .configure = xdg_surface_configure,
+  };
+  xdg_surface_add_listener(app.xdgsurface, &xdgsurface_listener, &app);
 
   app.toplevel = xdg_surface_get_toplevel(app.xdgsurface);
   xdg_toplevel_add_listener(app.toplevel, &toplevel_listener, &app);
