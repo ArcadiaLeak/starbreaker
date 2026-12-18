@@ -32,6 +32,7 @@ struct Application
   void ConfigureWgpuSurface();
 
   void Run();
+  void Iterate();
   void Cleanup();
 };
 
@@ -204,7 +205,7 @@ void Application::Run()
   };
   auto adapter_callback = [](WGPURequestAdapterStatus status,
                              WGPUAdapter adapter, WGPUStringView, void *u1,
-                             void *)
+                             void *) -> void
   {
     if (status != WGPURequestAdapterStatus_Success)
       return;
@@ -221,32 +222,25 @@ void Application::Run()
   WGPUFutureWaitInfo adapter_wait_info{.future = adapter_future};
   wgpuInstanceWaitAny(instance, 1, &adapter_wait_info, UINT64_MAX);
 
-  /* Request Device */
-  struct device_req
+  WGPUDeviceDescriptor device_descriptor{};
+  auto device_callback = [](WGPURequestDeviceStatus status, WGPUDevice device,
+                            WGPUStringView msg, void *u1, void *) -> void
   {
-    WGPUDevice device = nullptr;
-    bool done = false;
-  } d_req;
-  WGPUDeviceDescriptor dev_desc{};
-  wgpuAdapterRequestDevice(
-      adapter, &dev_desc,
-      {
-          .mode = WGPUCallbackMode_AllowProcessEvents,
-          .callback =
-              [](WGPURequestDeviceStatus status, WGPUDevice device,
-                 WGPUStringView msg, void *u1, void *)
-          {
-            device_req *req = static_cast<device_req *>(u1);
-            if (status != WGPURequestDeviceStatus_Success)
-              std::terminate();
-            req->device = device;
-            req->done = true;
-          },
-          .userdata1 = &d_req,
-      });
-  while (!d_req.done)
-    wgpuInstanceProcessEvents(instance);
-  device = d_req.device;
+    if (status != WGPURequestDeviceStatus_Success)
+      return;
+    WGPUDevice *out_device = static_cast<WGPUDevice *>(u1);
+    *out_device = device;
+  };
+  WGPURequestDeviceCallbackInfo device_callback_info{
+      .mode = WGPUCallbackMode_WaitAnyOnly,
+      .callback = device_callback,
+      .userdata1 = &device,
+  };
+  WGPUFuture device_future = wgpuAdapterRequestDevice(
+      adapter, &device_descriptor, device_callback_info);
+  WGPUFutureWaitInfo device_wait_info{.future = device_future};
+  wgpuInstanceWaitAny(instance, 1, &device_wait_info, UINT64_MAX);
+
   queue = wgpuDeviceGetQueue(device);
 
   /* Query preferred surface format and configure swapchain */
@@ -256,71 +250,70 @@ void Application::Run()
   wgpuSurfaceCapabilitiesFreeMembers(caps);
 
   ConfigureWgpuSurface();
-
-  /* 4. Main event loop */
   while (running)
+    Iterate();
+  Cleanup();
+}
+
+void Application::Iterate()
+{
+  /* Process all pending Wayland events without blocking */
+  while (wl_display_prepare_read(display) != 0)
   {
-    /* Process all pending Wayland events without blocking */
-    while (wl_display_prepare_read(display) != 0)
-    {
-      wl_display_dispatch_pending(display);
-    }
-    wl_display_flush(display);
-
-    pollfd pfd = {.fd = wl_display_get_fd(display), .events = POLLIN};
-    if (poll(&pfd, 1, 0) > 0)
-      wl_display_read_events(display);
-    else
-      wl_display_cancel_read(display);
-
     wl_display_dispatch_pending(display);
+  }
+  wl_display_flush(display);
 
-    if (not configured)
-      continue;
-    if (needs_resize)
-      ConfigureWgpuSurface();
+  pollfd pfd = {.fd = wl_display_get_fd(display), .events = POLLIN};
+  if (poll(&pfd, 1, 0) > 0)
+    wl_display_read_events(display);
+  else
+    wl_display_cancel_read(display);
 
-    WGPUSurfaceTexture surf_tex{};
-    wgpuSurfaceGetCurrentTexture(wgpu_surface, &surf_tex);
-    if (surf_tex.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal &&
-        surf_tex.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal)
-    {
-      needs_resize = true;
-      continue;
-    }
+  wl_display_dispatch_pending(display);
 
-    WGPUTextureView view = wgpuTextureCreateView(surf_tex.texture, nullptr);
-    WGPUCommandEncoder encoder =
-        wgpuDeviceCreateCommandEncoder(device, nullptr);
+  if (not configured)
+    return;
+  if (needs_resize)
+    ConfigureWgpuSurface();
 
-    WGPURenderPassColorAttachment color_att = {
-        .view = view,
-        .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED,
-        .loadOp = WGPULoadOp_Clear,
-        .storeOp = WGPUStoreOp_Store,
-        .clearValue = {0.1, 0.2, 0.4, 1.0},
-    };
-    WGPURenderPassDescriptor pass_desc = {
-        .colorAttachmentCount = 1,
-        .colorAttachments = &color_att,
-    };
-
-    WGPURenderPassEncoder pass =
-        wgpuCommandEncoderBeginRenderPass(encoder, &pass_desc);
-    wgpuRenderPassEncoderEnd(pass);
-    wgpuRenderPassEncoderRelease(pass);
-
-    WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(encoder, nullptr);
-    wgpuQueueSubmit(queue, 1, &cmd);
-    wgpuSurfacePresent(wgpu_surface);
-
-    wgpuCommandBufferRelease(cmd);
-    wgpuCommandEncoderRelease(encoder);
-    wgpuTextureViewRelease(view);
-    wgpuTextureRelease(surf_tex.texture);
+  WGPUSurfaceTexture surf_tex{};
+  wgpuSurfaceGetCurrentTexture(wgpu_surface, &surf_tex);
+  if (surf_tex.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal &&
+      surf_tex.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal)
+  {
+    needs_resize = true;
+    return;
   }
 
-  Cleanup();
+  WGPUTextureView view = wgpuTextureCreateView(surf_tex.texture, nullptr);
+  WGPUCommandEncoder encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
+
+  WGPURenderPassColorAttachment color_att = {
+      .view = view,
+      .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED,
+      .loadOp = WGPULoadOp_Clear,
+      .storeOp = WGPUStoreOp_Store,
+      .clearValue = {0.1, 0.2, 0.4, 1.0},
+  };
+  WGPURenderPassDescriptor pass_desc = {
+      .colorAttachmentCount = 1,
+      .colorAttachments = &color_att,
+  };
+
+  WGPURenderPassEncoder pass =
+      wgpuCommandEncoderBeginRenderPass(encoder, &pass_desc);
+  wgpuRenderPassEncoderEnd(pass);
+  wgpuRenderPassEncoderRelease(pass);
+
+  WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(encoder, nullptr);
+  wgpuQueueSubmit(queue, 1, &cmd);
+  wgpuSurfacePresent(wgpu_surface);
+
+  wgpuCommandBufferRelease(cmd);
+  wgpuCommandEncoderRelease(encoder);
+  wgpuTextureViewRelease(view);
+  wgpuTextureRelease(surf_tex.texture);
 }
 
 int main(void)
