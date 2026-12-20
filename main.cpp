@@ -1,5 +1,10 @@
 #include "xdg-shell-client-protocol.h"
+#include <freetype/freetype.h>
+#include <freetype/ftglyph.h>
+#include <harfbuzz/hb-ft.h>
+#include <harfbuzz/hb.h>
 #include <poll.h>
+#include <unicode/utext.h>
 #include <wayland-client.h>
 #include <webgpu/webgpu.h>
 
@@ -27,6 +32,8 @@ struct Application
   int w = 800, h = 600;
   int configured_w = 0, configured_h = 0;
   bool running = true, configured = false;
+
+  FT_Library ftlibrary = nullptr;
 
   void HandleRegistryGlobal(wl_registry *registry, uint32_t global_id,
                             const char *protocol, uint32_t version);
@@ -110,6 +117,8 @@ void Application::CleanupWayland()
 
 void Application::Cleanup()
 {
+  if (ftlibrary)
+    FT_Done_FreeType(ftlibrary);
   CleanupWgpu();
   CleanupWayland();
 }
@@ -273,6 +282,7 @@ void Application::Run()
 {
   SetupWayland();
   SetupWgpu();
+  FT_Init_FreeType(&ftlibrary);
   while (running)
     Iterate();
   Cleanup();
