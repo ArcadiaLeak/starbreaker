@@ -38,7 +38,10 @@ struct Application
   void ProcessEvents();
   void ConfigureWgpuSurface();
   void Iterate();
+
   void Cleanup();
+  void CleanupWayland();
+  void CleanupWgpu();
 };
 
 static void FrameDone(void *data, wl_callback *callback, uint32_t time)
@@ -69,7 +72,7 @@ void Application::HandleRegistryGlobal(wl_registry *registry,
   }
 }
 
-void Application::Cleanup()
+void Application::CleanupWgpu()
 {
   if (wgpu_surface)
     wgpuSurfaceUnconfigure(wgpu_surface);
@@ -83,7 +86,10 @@ void Application::Cleanup()
     wgpuSurfaceRelease(wgpu_surface);
   if (instance)
     wgpuInstanceRelease(instance);
+}
 
+void Application::CleanupWayland()
+{
   if (frame_callback)
     wl_callback_destroy(frame_callback);
   if (toplevel)
@@ -100,6 +106,12 @@ void Application::Cleanup()
     wl_registry_destroy(registry);
   if (display)
     wl_display_disconnect(display);
+}
+
+void Application::Cleanup()
+{
+  CleanupWgpu();
+  CleanupWayland();
 }
 
 void Application::SetupWayland()
