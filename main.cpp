@@ -26,12 +26,15 @@ struct Application
 
   int w = 800, h = 600;
   int configured_w = 0, configured_h = 0;
-  bool running = true;
+  bool running = true, configured = false;
 
   void HandleRegistryGlobal(wl_registry *registry, uint32_t global_id,
                             const char *protocol, uint32_t version);
 
   void Run();
+  void SetupWayland();
+  void SetupWgpu();
+
   void ProcessEvents();
   void ConfigureWgpuSurface();
   void Iterate();
@@ -99,22 +102,23 @@ void Application::Cleanup()
     wl_display_disconnect(display);
 }
 
-void Application::Run()
+void Application::SetupWayland()
 {
   display = wl_display_connect(nullptr);
   if (not display)
     std::terminate();
 
   registry = wl_display_get_registry(display);
-  auto registry_global = [](void *data, wl_registry *registry, uint32_t name,
-                            const char *interface, uint32_t version) -> void
+  static auto registry_global = [](void *data, wl_registry *registry,
+                                   uint32_t name, const char *interface,
+                                   uint32_t version) -> void
   {
     Application *app = static_cast<Application *>(data);
     app->HandleRegistryGlobal(registry, name, interface, version);
   };
-  auto registry_global_remove = [](void *data, wl_registry *registry,
-                                   uint32_t name) -> void {};
-  const wl_registry_listener registry_listener{
+  static auto registry_global_remove = [](void *data, wl_registry *registry,
+                                          uint32_t name) -> void {};
+  static const wl_registry_listener registry_listener{
       .global = registry_global,
       .global_remove = registry_global_remove,
   };
@@ -123,10 +127,10 @@ void Application::Run()
 
   if (not compositor || not wm_base)
     std::terminate();
-  auto xdg_wm_base_ping = [](void *data, xdg_wm_base *wm_base,
-                             uint32_t serial) -> void
+  static auto xdg_wm_base_ping = [](void *data, xdg_wm_base *wm_base,
+                                    uint32_t serial) -> void
   { xdg_wm_base_pong(wm_base, serial); };
-  const xdg_wm_base_listener wm_base_listener = {
+  static const xdg_wm_base_listener wm_base_listener = {
       .ping = xdg_wm_base_ping,
   };
   xdg_wm_base_add_listener(wm_base, &wm_base_listener, this);
@@ -135,34 +139,34 @@ void Application::Run()
   surface = wl_compositor_create_surface(compositor);
   xdgsurface = xdg_wm_base_get_xdg_surface(wm_base, surface);
 
-  bool configured = false;
-  auto xdg_surface_configure = [](void *data, xdg_surface *xdgsurface,
-                                  uint32_t serial) -> void
+  static auto xdg_surface_configure = [](void *data, xdg_surface *xdgsurface,
+                                         uint32_t serial) -> void
   {
     xdg_surface_ack_configure(xdgsurface, serial);
-    bool *configured = static_cast<bool *>(data);
-    *configured = true;
+    Application *app = static_cast<Application *>(data);
+    app->configured = true;
   };
-  const xdg_surface_listener xdgsurface_listener = {
+  static const xdg_surface_listener xdgsurface_listener = {
       .configure = xdg_surface_configure,
   };
-  xdg_surface_add_listener(xdgsurface, &xdgsurface_listener, &configured);
+  xdg_surface_add_listener(xdgsurface, &xdgsurface_listener, this);
 
   toplevel = xdg_surface_get_toplevel(xdgsurface);
-  auto xdg_toplevel_configure = [](void *data, xdg_toplevel *toplevel,
-                                   int32_t w, int32_t h,
-                                   wl_array *states) -> void
+  static auto xdg_toplevel_configure = [](void *data, xdg_toplevel *toplevel,
+                                          int32_t w, int32_t h,
+                                          wl_array *states) -> void
   {
     Application *app = static_cast<Application *>(data);
     app->w = w > 0 ? w : app->w;
     app->h = h > 0 ? h : app->h;
   };
-  auto xdg_toplevel_close = [](void *data, xdg_toplevel *toplevel) -> void
+  static auto xdg_toplevel_close = [](void *data,
+                                      xdg_toplevel *toplevel) -> void
   {
     Application *app = static_cast<Application *>(data);
     app->running = false;
   };
-  const xdg_toplevel_listener toplevel_listener = {
+  static const xdg_toplevel_listener toplevel_listener = {
       .configure = xdg_toplevel_configure,
       .close = xdg_toplevel_close,
   };
@@ -174,7 +178,10 @@ void Application::Run()
   while (not configured && wl_display_dispatch(display) != -1)
   {
   }
+}
 
+void Application::SetupWgpu()
+{
   std::array<WGPUInstanceFeatureName, 1> features{
       WGPUInstanceFeatureName_TimedWaitAny};
   WGPUInstanceDescriptor inst_desc{
@@ -197,9 +204,9 @@ void Application::Run()
       .powerPreference = WGPUPowerPreference_HighPerformance,
       .compatibleSurface = wgpu_surface,
   };
-  auto adapter_callback = [](WGPURequestAdapterStatus status,
-                             WGPUAdapter adapter, WGPUStringView, void *u1,
-                             void *) -> void
+  static auto adapter_callback = [](WGPURequestAdapterStatus status,
+                                    WGPUAdapter adapter, WGPUStringView,
+                                    void *u1, void *) -> void
   {
     if (status != WGPURequestAdapterStatus_Success)
       return;
@@ -217,8 +224,9 @@ void Application::Run()
   wgpuInstanceWaitAny(instance, 1, &adapter_wait_info, UINT64_MAX);
 
   WGPUDeviceDescriptor device_descriptor{};
-  auto device_callback = [](WGPURequestDeviceStatus status, WGPUDevice device,
-                            WGPUStringView msg, void *u1, void *) -> void
+  static auto device_callback = [](WGPURequestDeviceStatus status,
+                                   WGPUDevice device, WGPUStringView msg,
+                                   void *u1, void *) -> void
   {
     if (status != WGPURequestDeviceStatus_Success)
       return;
@@ -247,7 +255,12 @@ void Application::Run()
       break;
     }
   wgpuSurfaceCapabilitiesFreeMembers(capabilities);
+}
 
+void Application::Run()
+{
+  SetupWayland();
+  SetupWgpu();
   while (running)
     Iterate();
   Cleanup();
@@ -282,7 +295,7 @@ void Application::ConfigureWgpuSurface()
   config.width = static_cast<uint32_t>(w);
   config.height = static_cast<uint32_t>(h);
   config.alphaMode = WGPUCompositeAlphaMode_Auto;
-  config.presentMode = WGPUPresentMode_Mailbox;
+  config.presentMode = present_mode;
   wgpuSurfaceConfigure(wgpu_surface, &config);
   configured_w = w;
   configured_h = h;
