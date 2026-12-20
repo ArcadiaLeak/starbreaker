@@ -15,7 +15,6 @@ struct Application
   xdg_surface *xdgsurface = nullptr;
   xdg_toplevel *toplevel = nullptr;
   wl_callback *frame_callback = nullptr;
-  bool frame_ready = true;
 
   WGPUInstance instance = nullptr;
   WGPUSurface wgpu_surface = nullptr;
@@ -23,6 +22,7 @@ struct Application
   WGPUDevice device = nullptr;
   WGPUQueue queue = nullptr;
   WGPUTextureFormat surface_format = WGPUTextureFormat_Undefined;
+  WGPUPresentMode present_mode = WGPUPresentMode_Fifo;
 
   int w = 800, h = 600;
   int configured_w = 0, configured_h = 0;
@@ -43,7 +43,6 @@ static void FrameDone(void *data, wl_callback *callback, uint32_t time)
   Application *app = static_cast<Application *>(data);
   wl_callback_destroy(callback);
   app->frame_callback = nullptr;
-  app->frame_ready = true;
 }
 static const wl_callback_listener frame_listener = {
     .done = FrameDone,
@@ -238,11 +237,16 @@ void Application::Run()
 
   queue = wgpuDeviceGetQueue(device);
 
-  /* Query preferred surface format and configure swapchain */
-  WGPUSurfaceCapabilities caps{};
-  wgpuSurfaceGetCapabilities(wgpu_surface, adapter, &caps);
-  surface_format = caps.formats[0];
-  wgpuSurfaceCapabilitiesFreeMembers(caps);
+  WGPUSurfaceCapabilities capabilities{};
+  wgpuSurfaceGetCapabilities(wgpu_surface, adapter, &capabilities);
+  surface_format = capabilities.formats[0];
+  for (std::size_t i = 0; i < capabilities.presentModeCount; ++i)
+    if (capabilities.presentModes[i] == WGPUPresentMode_Mailbox)
+    {
+      present_mode = WGPUPresentMode_Mailbox;
+      break;
+    }
+  wgpuSurfaceCapabilitiesFreeMembers(capabilities);
 
   while (running)
     Iterate();
@@ -257,7 +261,7 @@ void Application::ProcessEvents()
 
   std::array<pollfd, 1> poll_items{
       pollfd{.fd = wl_display_get_fd(display), .events = POLLIN}};
-  int timeout_ms = frame_ready ? 0 : -1;
+  int timeout_ms = frame_callback == nullptr ? 0 : -1;
 
   if (poll(poll_items.data(), poll_items.size(), timeout_ms) > 0)
     wl_display_read_events(display);
@@ -287,6 +291,8 @@ void Application::ConfigureWgpuSurface()
 void Application::Iterate()
 {
   ProcessEvents();
+  if (frame_callback != nullptr || not running)
+    return;
   ConfigureWgpuSurface();
 
   WGPUSurfaceTexture surface_texture{};
@@ -297,7 +303,6 @@ void Application::Iterate()
           WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal)
     return;
 
-  frame_ready = false;
   frame_callback = wl_surface_frame(surface);
   wl_callback_add_listener(frame_callback, &frame_listener, this);
 
@@ -310,7 +315,7 @@ void Application::Iterate()
   color_attachment.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
   color_attachment.loadOp = WGPULoadOp_Clear;
   color_attachment.storeOp = WGPUStoreOp_Store;
-  color_attachment.clearValue = {0.1, 0.2, 0.4, 1.0};
+  color_attachment.clearValue = {0.08f, 0.08f, 0.10f, 1.0f};
   WGPURenderPassDescriptor render_pass_descriptor{};
   render_pass_descriptor.colorAttachmentCount = 1;
   render_pass_descriptor.colorAttachments = &color_attachment;
