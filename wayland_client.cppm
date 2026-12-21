@@ -15,7 +15,6 @@ export struct WaylandClient
   wl_callback *frame_callback = nullptr;
 
   int w = 800, h = 600;
-  double display_scale = 1.0;
   bool running = true, configure_done = false;
 
   void ProcessEvents();

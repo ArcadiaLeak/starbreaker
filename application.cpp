@@ -1,65 +1,39 @@
 module;
 #include "xdg-shell-client-protocol.h"
-#include <freetype/freetype.h>
-#include <freetype/ftglyph.h>
-#include <harfbuzz/hb-ft.h>
-#include <harfbuzz/hb.h>
-#include <unicode/utext.h>
-#include <wayland-client.h>
 #include <webgpu/webgpu.h>
 module starbreaker.application;
 import std;
-
-void Application::SetupFreetypeAndHarfbuzz()
-{
-  FT_Init_FreeType(&ftlibrary);
-  FT_Face ftface = nullptr;
-  if (FT_New_Face(ftlibrary, "assets/DejaVuSans.ttf", 0, &ftface))
-    std::terminate();
-  FT_UInt fontdpi = static_cast<FT_UInt>(96.0 * wl.display_scale);
-  if (FT_Set_Char_Size(ftface, 0, 10 * 64, fontdpi, fontdpi))
-    std::terminate();
-  hbfont = hb_ft_font_create_referenced(ftface);
-  FT_Done_Face(ftface);
-}
-
-void Application::CleanupFreetypeAndHarfbuzz()
-{
-  if (hbfont)
-    hb_font_destroy(hbfont);
-  if (ftlibrary)
-    FT_Done_FreeType(ftlibrary);
-}
 
 void Application::Run()
 {
   wl.Setup();
   wgpu.Setup(wl.display, wl.surface);
-  SetupFreetypeAndHarfbuzz();
+  font.Setup();
 
   while (wl.running)
     Iterate();
 
-  CleanupFreetypeAndHarfbuzz();
+  font.Cleanup();
   wgpu.Cleanup();
   wl.Cleanup();
 }
 
-void Application::ConfigureWgpuSurface()
+void ConfigureWgpuSurface(Application &self)
 {
-  if (wl.w == wgpu.configured_w && wl.h == wgpu.configured_h)
+  if (self.wl.w == self.wgpu.configured_w &&
+      self.wl.h == self.wgpu.configured_h)
     return;
   WGPUSurfaceConfiguration config{};
-  config.device = wgpu.device;
-  config.format = wgpu.surface_format;
+  config.device = self.wgpu.device;
+  config.format = self.wgpu.surface_format;
   config.usage = WGPUTextureUsage_RenderAttachment;
-  config.width = static_cast<uint32_t>(wl.w);
-  config.height = static_cast<uint32_t>(wl.h);
+  config.width = static_cast<uint32_t>(self.wl.w);
+  config.height = static_cast<uint32_t>(self.wl.h);
   config.alphaMode = WGPUCompositeAlphaMode_Auto;
-  config.presentMode = wgpu.present_mode;
-  wgpuSurfaceConfigure(wgpu.surface, &config);
-  wgpu.configured_w = wl.w;
-  wgpu.configured_h = wl.h;
+  config.presentMode = self.wgpu.present_mode;
+  wgpuSurfaceConfigure(self.wgpu.surface, &config);
+  self.wgpu.configured_w = self.wl.w;
+  self.wgpu.configured_h = self.wl.h;
 }
 
 void Application::Iterate()
@@ -67,7 +41,7 @@ void Application::Iterate()
   wl.ProcessEvents();
   if (wl.frame_callback != nullptr || not wl.running)
     return;
-  ConfigureWgpuSurface();
+  ConfigureWgpuSurface(*this);
 
   WGPUSurfaceTexture surface_texture{};
   wgpuSurfaceGetCurrentTexture(wgpu.surface, &surface_texture);
