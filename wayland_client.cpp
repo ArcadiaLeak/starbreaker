@@ -119,9 +119,9 @@ void WaylandClient::Setup()
   SetupXdgToplevel(*this);
 
   wl_surface_commit(surface);
-  while (not configure_done && wl_display_dispatch(display) != -1)
-  {
-  }
+  while (not configure_done)
+    if (wl_display_dispatch(display) == -1)
+      std::terminate();
 }
 
 void CleanupFrameCallback(WaylandClient &self)
