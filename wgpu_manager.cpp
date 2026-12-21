@@ -4,20 +4,50 @@ module;
 module starbreaker.wgpu_manager;
 import std;
 
+void CleanupWgpuInstance(WgpuManager &self)
+{
+  if (self.instance)
+    wgpuInstanceRelease(self.instance);
+  self.instance = nullptr;
+}
+
+void CleanupWgpuSurface(WgpuManager &self)
+{
+  if (self.surface)
+    wgpuSurfaceRelease(self.surface);
+  self.surface = nullptr;
+}
+
+void CleanupWgpuAdapter(WgpuManager &self)
+{
+  if (self.adapter)
+    wgpuAdapterRelease(self.adapter);
+  self.adapter = nullptr;
+}
+
+void CleanupWgpuDevice(WgpuManager &self)
+{
+  if (self.device)
+    wgpuDeviceRelease(self.device);
+  self.device = nullptr;
+}
+
+void CleanupWgpuQueue(WgpuManager &self)
+{
+  if (self.queue)
+    wgpuQueueRelease(self.queue);
+  self.queue = nullptr;
+}
+
 void WgpuManager::Cleanup()
 {
   if (surface)
     wgpuSurfaceUnconfigure(surface);
-  if (queue)
-    wgpuQueueRelease(queue);
-  if (device)
-    wgpuDeviceRelease(device);
-  if (adapter)
-    wgpuAdapterRelease(adapter);
-  if (surface)
-    wgpuSurfaceRelease(surface);
-  if (instance)
-    wgpuInstanceRelease(instance);
+  CleanupWgpuQueue(*this);
+  CleanupWgpuDevice(*this);
+  CleanupWgpuAdapter(*this);
+  CleanupWgpuSurface(*this);
+  CleanupWgpuInstance(*this);
 }
 
 void FindSurfaceFormat(WgpuManager &self,
@@ -44,7 +74,7 @@ void FindPresentMode(WgpuManager &self,
     }
 }
 
-void WgpuManager::Setup(wl_display *wldisplay, wl_surface *wlsurface)
+void SetupWgpuInstance(WgpuManager &self)
 {
   std::array<WGPUInstanceFeatureName, 1> features{
       WGPUInstanceFeatureName_TimedWaitAny};
@@ -52,21 +82,28 @@ void WgpuManager::Setup(wl_display *wldisplay, wl_surface *wlsurface)
       .requiredFeatureCount = features.size(),
       .requiredFeatures = features.data(),
   };
-  instance = wgpuCreateInstance(&inst_desc);
+  self.instance = wgpuCreateInstance(&inst_desc);
+}
 
-  WGPUSurfaceSourceWaylandSurface wayland_src = {
+void SetupWgpuSurface(WgpuManager &self, wl_display *wldisplay,
+                      wl_surface *wlsurface)
+{
+  WGPUSurfaceSourceWaylandSurface wayland_src{
       .chain = {.sType = WGPUSType_SurfaceSourceWaylandSurface},
       .display = wldisplay,
       .surface = wlsurface,
   };
-  WGPUSurfaceDescriptor surf_desc = {
+  WGPUSurfaceDescriptor surface_descriptor{
       .nextInChain = &wayland_src.chain,
   };
-  surface = wgpuInstanceCreateSurface(instance, &surf_desc);
+  self.surface = wgpuInstanceCreateSurface(self.instance, &surface_descriptor);
+}
 
-  WGPURequestAdapterOptions adapter_opts{
+void SetupWgpuAdapter(WgpuManager &self)
+{
+  WGPURequestAdapterOptions adapter_options{
       .powerPreference = WGPUPowerPreference_HighPerformance,
-      .compatibleSurface = surface,
+      .compatibleSurface = self.surface,
   };
   static auto adapter_callback = [](WGPURequestAdapterStatus status,
                                     WGPUAdapter adapter, WGPUStringView,
@@ -80,13 +117,16 @@ void WgpuManager::Setup(wl_display *wldisplay, wl_surface *wlsurface)
   WGPURequestAdapterCallbackInfo adapter_callback_info{
       .mode = WGPUCallbackMode_WaitAnyOnly,
       .callback = adapter_callback,
-      .userdata1 = &adapter,
+      .userdata1 = &self.adapter,
   };
   WGPUFuture adapter_future = wgpuInstanceRequestAdapter(
-      instance, &adapter_opts, adapter_callback_info);
+      self.instance, &adapter_options, adapter_callback_info);
   WGPUFutureWaitInfo adapter_wait_info{.future = adapter_future};
-  wgpuInstanceWaitAny(instance, 1, &adapter_wait_info, UINT64_MAX);
+  wgpuInstanceWaitAny(self.instance, 1, &adapter_wait_info, UINT64_MAX);
+}
 
+void SetupWgpuDevice(WgpuManager &self)
+{
   WGPUDeviceDescriptor device_descriptor{};
   static auto device_callback = [](WGPURequestDeviceStatus status,
                                    WGPUDevice device, WGPUStringView msg,
@@ -100,20 +140,25 @@ void WgpuManager::Setup(wl_display *wldisplay, wl_surface *wlsurface)
   WGPURequestDeviceCallbackInfo device_callback_info{
       .mode = WGPUCallbackMode_WaitAnyOnly,
       .callback = device_callback,
-      .userdata1 = &device,
+      .userdata1 = &self.device,
   };
   WGPUFuture device_future = wgpuAdapterRequestDevice(
-      adapter, &device_descriptor, device_callback_info);
+      self.adapter, &device_descriptor, device_callback_info);
   WGPUFutureWaitInfo device_wait_info{.future = device_future};
-  wgpuInstanceWaitAny(instance, 1, &device_wait_info, UINT64_MAX);
+  wgpuInstanceWaitAny(self.instance, 1, &device_wait_info, UINT64_MAX);
+}
 
+void WgpuManager::Setup(wl_display *wldisplay, wl_surface *wlsurface)
+{
+  SetupWgpuInstance(*this);
+  SetupWgpuSurface(*this, wldisplay, wlsurface);
+  SetupWgpuAdapter(*this);
+  SetupWgpuDevice(*this);
   queue = wgpuDeviceGetQueue(device);
 
   WGPUSurfaceCapabilities capabilities{};
   wgpuSurfaceGetCapabilities(surface, adapter, &capabilities);
-
   FindSurfaceFormat(*this, capabilities);
   FindPresentMode(*this, capabilities);
-
   wgpuSurfaceCapabilitiesFreeMembers(capabilities);
 }
