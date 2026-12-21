@@ -39,23 +39,26 @@ void WaylandClient::RequestSurfaceFrame()
   wl_callback_add_listener(frame_callback, &frame_listener, this);
 }
 
-void WaylandClient::Setup()
+void SetupWlDisplay(WaylandClient &self)
 {
-  display = wl_display_connect(nullptr);
-  if (not display)
+  self.display = wl_display_connect(nullptr);
+  if (not self.display)
     std::terminate();
+}
 
-  registry = wl_display_get_registry(display);
+void SetupWlRegistry(WaylandClient &self)
+{
   static auto registry_global_remove = [](void *data, wl_registry *registry,
                                           uint32_t name) -> void {};
   static const wl_registry_listener registry_listener{
       .global = HandleRegistryGlobal,
       .global_remove = registry_global_remove,
   };
-  wl_registry_add_listener(registry, &registry_listener, this);
-  wl_display_roundtrip(display);
+  self.registry = wl_display_get_registry(self.display);
+  wl_registry_add_listener(self.registry, &registry_listener, &self);
+  wl_display_roundtrip(self.display);
 
-  if (not compositor || not wm_base)
+  if (not self.compositor || not self.wm_base)
     std::terminate();
   static auto xdg_wm_base_ping = [](void *data, xdg_wm_base *wm_base,
                                     uint32_t serial) -> void
@@ -63,24 +66,28 @@ void WaylandClient::Setup()
   static const xdg_wm_base_listener wm_base_listener = {
       .ping = xdg_wm_base_ping,
   };
-  xdg_wm_base_add_listener(wm_base, &wm_base_listener, this);
+  xdg_wm_base_add_listener(self.wm_base, &wm_base_listener, &self);
+}
 
-  surface = wl_compositor_create_surface(compositor);
-  xdgsurface = xdg_wm_base_get_xdg_surface(wm_base, surface);
-
+void SetupXdgSurface(WaylandClient &self)
+{
   static auto xdg_surface_configure = [](void *data, xdg_surface *xdgsurface,
                                          uint32_t serial) -> void
   {
     xdg_surface_ack_configure(xdgsurface, serial);
-    WaylandClient *cleint = static_cast<WaylandClient *>(data);
-    cleint->configure_done = true;
+    WaylandClient *client = static_cast<WaylandClient *>(data);
+    client->configure_done = true;
   };
   static const xdg_surface_listener xdgsurface_listener = {
       .configure = xdg_surface_configure,
   };
-  xdg_surface_add_listener(xdgsurface, &xdgsurface_listener, this);
+  self.surface = wl_compositor_create_surface(self.compositor);
+  self.xdgsurface = xdg_wm_base_get_xdg_surface(self.wm_base, self.surface);
+  xdg_surface_add_listener(self.xdgsurface, &xdgsurface_listener, &self);
+}
 
-  toplevel = xdg_surface_get_toplevel(xdgsurface);
+void SetupXdgToplevel(WaylandClient &self)
+{
   static auto xdg_toplevel_configure = [](void *data, xdg_toplevel *toplevel,
                                           int32_t w, int32_t h,
                                           wl_array *states) -> void
@@ -99,8 +106,17 @@ void WaylandClient::Setup()
       .configure = xdg_toplevel_configure,
       .close = xdg_toplevel_close,
   };
-  xdg_toplevel_add_listener(toplevel, &toplevel_listener, this);
-  xdg_toplevel_set_title(toplevel, "First Wayland Window");
+  self.toplevel = xdg_surface_get_toplevel(self.xdgsurface);
+  xdg_toplevel_add_listener(self.toplevel, &toplevel_listener, &self);
+  xdg_toplevel_set_title(self.toplevel, "First Wayland Window");
+}
+
+void WaylandClient::Setup()
+{
+  SetupWlDisplay(*this);
+  SetupWlRegistry(*this);
+  SetupXdgSurface(*this);
+  SetupXdgToplevel(*this);
 
   wl_surface_commit(surface);
   while (not configure_done && wl_display_dispatch(display) != -1)
@@ -108,24 +124,60 @@ void WaylandClient::Setup()
   }
 }
 
+void CleanupFrameCallback(WaylandClient &self)
+{
+  if (self.frame_callback)
+    wl_callback_destroy(self.frame_callback);
+  self.frame_callback = nullptr;
+}
+
+void CleanupXdgToplevel(WaylandClient &self)
+{
+  if (self.toplevel)
+    xdg_toplevel_destroy(self.toplevel);
+  self.toplevel = nullptr;
+}
+
+void CleanupXdgSurface(WaylandClient &self)
+{
+  if (self.xdgsurface)
+    xdg_surface_destroy(self.xdgsurface);
+  self.xdgsurface = nullptr;
+
+  if (self.surface)
+    wl_surface_destroy(self.surface);
+  self.surface = nullptr;
+}
+
+void CleanupWlRegistry(WaylandClient &self)
+{
+  if (self.wm_base)
+    xdg_wm_base_destroy(self.wm_base);
+  self.wm_base = nullptr;
+
+  if (self.compositor)
+    wl_compositor_destroy(self.compositor);
+  self.compositor = nullptr;
+
+  if (self.registry)
+    wl_registry_destroy(self.registry);
+  self.registry = nullptr;
+}
+
+void CleanupWlDisplay(WaylandClient &self)
+{
+  if (self.display)
+    wl_display_disconnect(self.display);
+  self.display = nullptr;
+}
+
 void WaylandClient::Cleanup()
 {
-  if (frame_callback)
-    wl_callback_destroy(frame_callback);
-  if (toplevel)
-    xdg_toplevel_destroy(toplevel);
-  if (xdgsurface)
-    xdg_surface_destroy(xdgsurface);
-  if (surface)
-    wl_surface_destroy(surface);
-  if (wm_base)
-    xdg_wm_base_destroy(wm_base);
-  if (compositor)
-    wl_compositor_destroy(compositor);
-  if (registry)
-    wl_registry_destroy(registry);
-  if (display)
-    wl_display_disconnect(display);
+  CleanupFrameCallback(*this);
+  CleanupXdgToplevel(*this);
+  CleanupXdgSurface(*this);
+  CleanupWlRegistry(*this);
+  CleanupWlDisplay(*this);
 }
 
 void WaylandClient::ProcessEvents()
