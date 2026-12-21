@@ -12,6 +12,20 @@ void HandleFrameDone(void *data, wl_callback *callback, uint32_t time)
   client->frame_callback = nullptr;
 }
 
+void SetupXdgWmBase(WaylandClient &self, wl_registry *registry,
+                    uint32_t global_id)
+{
+  self.wm_base = static_cast<xdg_wm_base *>(
+      wl_registry_bind(registry, global_id, &xdg_wm_base_interface, 1));
+  static auto xdg_wm_base_ping = [](void *data, xdg_wm_base *wm_base,
+                                    uint32_t serial) -> void
+  { xdg_wm_base_pong(wm_base, serial); };
+  static const xdg_wm_base_listener wm_base_listener = {
+      .ping = xdg_wm_base_ping,
+  };
+  xdg_wm_base_add_listener(self.wm_base, &wm_base_listener, &self);
+}
+
 void HandleRegistryGlobal(void *data, wl_registry *registry, uint32_t global_id,
                           const char *protocol, uint32_t version)
 {
@@ -24,8 +38,7 @@ void HandleRegistryGlobal(void *data, wl_registry *registry, uint32_t global_id,
   }
   if (std::strcmp(protocol, xdg_wm_base_interface.name) == 0)
   {
-    client.wm_base = static_cast<xdg_wm_base *>(
-        wl_registry_bind(registry, global_id, &xdg_wm_base_interface, 1));
+    SetupXdgWmBase(client, registry, global_id);
     return;
   }
 }
@@ -60,13 +73,6 @@ void SetupWlRegistry(WaylandClient &self)
 
   if (not self.compositor || not self.wm_base)
     std::terminate();
-  static auto xdg_wm_base_ping = [](void *data, xdg_wm_base *wm_base,
-                                    uint32_t serial) -> void
-  { xdg_wm_base_pong(wm_base, serial); };
-  static const xdg_wm_base_listener wm_base_listener = {
-      .ping = xdg_wm_base_ping,
-  };
-  xdg_wm_base_add_listener(self.wm_base, &wm_base_listener, &self);
 }
 
 void SetupXdgSurface(WaylandClient &self)
