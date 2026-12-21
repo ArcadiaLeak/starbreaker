@@ -30,25 +30,33 @@ struct Application
   WGPUPresentMode present_mode = WGPUPresentMode_Fifo;
 
   int w = 800, h = 600;
+  double display_scale = 1.0;
+
   int configured_w = 0, configured_h = 0;
   bool running = true, configured = false;
 
   FT_Library ftlibrary = nullptr;
+  hb_font_t *hbfont = nullptr;
 
   void HandleRegistryGlobal(wl_registry *registry, uint32_t global_id,
                             const char *protocol, uint32_t version);
 
   void Run();
+
   void SetupWayland();
   void SetupWgpu();
+  void SetupFreetypeAndHarfbuzz();
+
+  void FindSurfaceFormat(const WGPUSurfaceCapabilities &capabilities);
+  void FindPresentMode(const WGPUSurfaceCapabilities &capabilities);
 
   void ProcessEvents();
   void ConfigureWgpuSurface();
   void Iterate();
 
-  void Cleanup();
   void CleanupWayland();
   void CleanupWgpu();
+  void CleanupFreetypeAndHarfbuzz();
 };
 
 static void FrameDone(void *data, wl_callback *callback, uint32_t time)
@@ -113,14 +121,6 @@ void Application::CleanupWayland()
     wl_registry_destroy(registry);
   if (display)
     wl_display_disconnect(display);
-}
-
-void Application::Cleanup()
-{
-  if (ftlibrary)
-    FT_Done_FreeType(ftlibrary);
-  CleanupWgpu();
-  CleanupWayland();
 }
 
 void Application::SetupWayland()
@@ -268,24 +268,68 @@ void Application::SetupWgpu()
 
   WGPUSurfaceCapabilities capabilities{};
   wgpuSurfaceGetCapabilities(wgpu_surface, adapter, &capabilities);
-  surface_format = capabilities.formats[0];
+
+  FindSurfaceFormat(capabilities);
+  FindPresentMode(capabilities);
+
+  wgpuSurfaceCapabilitiesFreeMembers(capabilities);
+}
+
+void Application::FindSurfaceFormat(const WGPUSurfaceCapabilities &capabilities)
+{
+  for (std::size_t i = 0; i < capabilities.formatCount; ++i)
+    if (capabilities.formats[i] == WGPUTextureFormat_RGBA8Unorm)
+    {
+      surface_format = capabilities.formats[i];
+      return;
+    }
+  if (surface_format == WGPUTextureFormat_Undefined)
+    std::terminate();
+}
+
+void Application::FindPresentMode(const WGPUSurfaceCapabilities &capabilities)
+{
   for (std::size_t i = 0; i < capabilities.presentModeCount; ++i)
     if (capabilities.presentModes[i] == WGPUPresentMode_Mailbox)
     {
-      present_mode = WGPUPresentMode_Mailbox;
-      break;
+      present_mode = capabilities.presentModes[i];
+      return;
     }
-  wgpuSurfaceCapabilitiesFreeMembers(capabilities);
+}
+
+void Application::SetupFreetypeAndHarfbuzz()
+{
+  FT_Init_FreeType(&ftlibrary);
+  FT_Face ftface = nullptr;
+  if (FT_New_Face(ftlibrary, "assets/DejaVuSans.ttf", 0, &ftface))
+    std::terminate();
+  FT_UInt fontdpi = static_cast<FT_UInt>(96.0 * display_scale);
+  if (FT_Set_Char_Size(ftface, 0, 10 * 64, fontdpi, fontdpi))
+    std::terminate();
+  hbfont = hb_ft_font_create_referenced(ftface);
+  FT_Done_Face(ftface);
+}
+
+void Application::CleanupFreetypeAndHarfbuzz()
+{
+  if (hbfont)
+    hb_font_destroy(hbfont);
+  if (ftlibrary)
+    FT_Done_FreeType(ftlibrary);
 }
 
 void Application::Run()
 {
   SetupWayland();
   SetupWgpu();
-  FT_Init_FreeType(&ftlibrary);
+  SetupFreetypeAndHarfbuzz();
+
   while (running)
     Iterate();
-  Cleanup();
+
+  CleanupFreetypeAndHarfbuzz();
+  CleanupWgpu();
+  CleanupWayland();
 }
 
 void Application::ProcessEvents()

@@ -6,7 +6,7 @@ g++-16 -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-vir
 wayland-scanner client-header /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml xdg-shell-client-protocol.h
 wayland-scanner private-code /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml xdg-shell-protocol.c
 cc -c xdg-shell-protocol.c -o xdg-shell-protocol.o
-g++-16 -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-virtual-dtor -Wno-sign-compare -Wall -std=c++26 -O0 -g -o build/starbreaker main2.cpp build/xdg-shell-protocol.o -lwayland-client -fmodules
+g++-16 -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-virtual-dtor -Wno-sign-compare -Wall -std=c++26 $(pkg-config --cflags --libs freetype2) -O0 -g -o build/starbreaker main.cpp build/xdg-shell-protocol.o -lwayland-client -lwebgpu_dawn -lfreetype -lharfbuzz -licuuc -fmodules -fno-exceptions
 
 git clone --depth=1 --branch chromium/8195 https://dawn.googlesource.com/dawn
 python3 tools/fetch_dawn_dependencies.py
