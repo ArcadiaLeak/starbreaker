@@ -7,3 +7,5 @@ fractional-scale-v1-client-protocol.h
 fractional-scale-v1-protocol.c
 viewporter-client-protocol.h
 viewporter-protocol.c
+xdg-decoration-unstable-v1-client-protocol.h
+xdg-decoration-unstable-v1-protocol.c

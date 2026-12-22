@@ -1,12 +1,47 @@
 slangc shaders/fullscreen.slang -profile glsl_450 -target spirv -entry fs_main -entry vs_main -fvk-use-entrypoint-name -o fullscreen.spv
 slangc glyph_quad.vert.slang -target spirv -entry vertexMain -stage vertex -o glyph_quad.vert.spv
 slangc glyph_quad.frag.slang -target spirv -entry fragmentMain -stage fragment -o glyph_quad.frag.spv
-g++-16 -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-virtual-dtor -Wno-sign-compare -Wall -std=c++26 $(pkg-config --cflags --libs freetype2) -O0 -g -o build/starbreaker ./main.cpp -lSDL3 -lfreetype -lharfbuzz -licuuc
-g++-16 -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-virtual-dtor -Wno-sign-compare -Wall -std=c++26 -O0 -g --compile-std-module -fmodules -fmodule-only -c
-wayland-scanner client-header /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml xdg-shell-client-protocol.h
-wayland-scanner private-code /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml xdg-shell-protocol.c
-cc -c xdg-shell-protocol.c -o xdg-shell-protocol.o
-g++-16 -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-virtual-dtor -Wno-sign-compare -Wall -std=c++26 $(pkg-config --cflags --libs freetype2) -O0 -g -o build/starbreaker main.cpp build/xdg-shell-protocol.o -lwayland-client -lwebgpu_dawn -lfreetype -lharfbuzz -licuuc -fmodules -fno-exceptions
+
+PROTO_DIR=$(pkg-config --variable=pkgdatadir wayland-protocols)
+
+wayland-scanner client-header \
+  "$PROTO_DIR/stable/xdg-shell/xdg-shell.xml" \
+  xdg-shell-client-protocol.h
+wayland-scanner private-code \
+  "$PROTO_DIR/stable/xdg-shell/xdg-shell.xml" \
+  xdg-shell-protocol.c
+cc -c xdg-shell-protocol.c -o build/xdg-shell-protocol.o
+
+wayland-scanner client-header \
+  "$PROTO_DIR/staging/fractional-scale/fractional-scale-v1.xml" \
+  fractional-scale-v1-client-protocol.h
+wayland-scanner private-code \
+  "$PROTO_DIR/staging/fractional-scale/fractional-scale-v1.xml" \
+  fractional-scale-v1-protocol.c
+cc -c fractional-scale-v1-protocol.c -o build/fractional-scale-v1-protocol.o
+
+wayland-scanner client-header \
+  "$PROTO_DIR/stable/viewporter/viewporter.xml" \
+  viewporter-client-protocol.h
+wayland-scanner private-code \
+  "$PROTO_DIR/stable/viewporter/viewporter.xml" \
+  viewporter-protocol.c
+cc -c viewporter-protocol.c -o build/viewporter-protocol.o
+
+wayland-scanner client-header \
+  "$PROTO_DIR/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml" \
+  xdg-decoration-unstable-v1-client-protocol.h
+wayland-scanner private-code \
+  "$PROTO_DIR/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml" \
+  xdg-decoration-unstable-v1-protocol.c
+cc -c xdg-decoration-unstable-v1-protocol.c -o build/xdg-decoration-unstable-v1-protocol.o
+
+g++-16 -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-virtual-dtor -Wno-sign-compare -Wall -std=c++26 -O0 -g --compile-std-module -fmodules -fmodule-only -fno-exceptions -c
+g++-16 -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-virtual-dtor -Wno-sign-compare -Wall -std=c++26 -O0 -g $(pkg-config --cflags --libs freetype2) -fmodules -fmodule-only -fno-exceptions -c font_manager.cppm
+g++-16 -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-virtual-dtor -Wno-sign-compare -Wall -std=c++26 -O0 -g -fmodules -fmodule-only -fno-exceptions -c wgpu_manager.cppm
+g++-16 -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-virtual-dtor -Wno-sign-compare -Wall -std=c++26 -O0 -g -fmodules -fmodule-only -fno-exceptions -c wayland_client.cppm
+g++-16 -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-virtual-dtor -Wno-sign-compare -Wall -std=c++26 -O0 -g -fmodules -fmodule-only -fno-exceptions -c application.cppm
+g++-16 -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-virtual-dtor -Wno-sign-compare -Wall -std=c++26 $(pkg-config --cflags --libs freetype2) -O0 -g -o build/starbreaker main.cpp application.cpp font_manager.cpp wayland_client.cpp wgpu_manager.cpp build/xdg-shell-protocol.o build/fractional-scale-v1-protocol.o build/viewporter-protocol.o build/xdg-decoration-unstable-v1-protocol.o -lwayland-client -lwebgpu_dawn -lfreetype -lharfbuzz -licuuc -fmodules -fno-exceptions
 
 git clone --depth=1 --branch chromium/8195 https://dawn.googlesource.com/dawn
 python3 tools/fetch_dawn_dependencies.py
