@@ -140,6 +140,7 @@ void SetupFractionalScaleAndViewport(WaylandClient &self)
   {
     WaylandClient &client = *static_cast<WaylandClient *>(data);
     client.display_scale = static_cast<double>(scale) / 120.0;
+    client.scale_done = true;
   };
   static const wp_fractional_scale_v1_listener fractional_scale_listener = {
       .preferred_scale = on_preferred_scale,
@@ -162,7 +163,7 @@ void WaylandClient::Setup()
   SetupFractionalScaleAndViewport(*this);
 
   wl_surface_commit(surface);
-  while (not configure_done)
+  while (not configure_done || not scale_done)
     if (wl_display_dispatch(display) == -1)
       std::terminate();
 }

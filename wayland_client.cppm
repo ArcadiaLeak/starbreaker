@@ -25,7 +25,8 @@ export struct WaylandClient
 
   int w = 800, h = 600;
   double display_scale = 1.0;
-  bool running = true, configure_done = false;
+  bool configure_done = false, scale_done = false;
+  bool running = true;
 
   void ProcessEvents();
   void RequestSurfaceFrame();
