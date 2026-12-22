@@ -133,12 +133,33 @@ void SetupXdgToplevel(WaylandClient &self)
   xdg_toplevel_set_title(self.toplevel, "First Wayland Window");
 }
 
+void SetupFractionalScaleAndViewport(WaylandClient &self)
+{
+  static auto on_preferred_scale =
+      [](void *data, wp_fractional_scale_v1 *, uint32_t scale)
+  {
+    WaylandClient &client = *static_cast<WaylandClient *>(data);
+    client.display_scale = static_cast<double>(scale) / 120.0;
+  };
+  static const wp_fractional_scale_v1_listener fractional_scale_listener = {
+      .preferred_scale = on_preferred_scale,
+  };
+  if (not self.fractional_scale_manager || not self.viewporter)
+    std::terminate();
+  self.viewport = wp_viewporter_get_viewport(self.viewporter, self.surface);
+  self.fractional_scale = wp_fractional_scale_manager_v1_get_fractional_scale(
+      self.fractional_scale_manager, self.surface);
+  wp_fractional_scale_v1_add_listener(self.fractional_scale,
+                                      &fractional_scale_listener, &self);
+}
+
 void WaylandClient::Setup()
 {
   SetupWlDisplay(*this);
   SetupWlRegistry(*this);
   SetupXdgSurface(*this);
   SetupXdgToplevel(*this);
+  SetupFractionalScaleAndViewport(*this);
 
   wl_surface_commit(surface);
   while (not configure_done)
@@ -201,9 +222,21 @@ void CleanupWlDisplay(WaylandClient &self)
   self.display = nullptr;
 }
 
+void CleanupFractionalScaleAndViewport(WaylandClient &self)
+{
+  if (self.fractional_scale)
+    wp_fractional_scale_v1_destroy(self.fractional_scale);
+  self.fractional_scale = nullptr;
+
+  if (self.viewport)
+    wp_viewport_destroy(self.viewport);
+  self.viewport = nullptr;
+}
+
 void WaylandClient::Cleanup()
 {
   CleanupFrameCallback(*this);
+  CleanupFractionalScaleAndViewport(*this);
   CleanupXdgToplevel(*this);
   CleanupXdgSurface(*this);
   CleanupWlRegistry(*this);

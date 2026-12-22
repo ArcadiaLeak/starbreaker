@@ -17,11 +17,14 @@ export struct WaylandClient
   xdg_wm_base *wm_base = nullptr;
 
   wp_fractional_scale_manager_v1 *fractional_scale_manager = nullptr;
+  wp_fractional_scale_v1 *fractional_scale = nullptr;
   wp_viewporter *viewporter = nullptr;
+  wp_viewport *viewport = nullptr;
 
   wl_callback *frame_callback = nullptr;
 
   int w = 800, h = 600;
+  double display_scale = 1.0;
   bool running = true, configure_done = false;
 
   void ProcessEvents();
