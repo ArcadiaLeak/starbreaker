@@ -3,3 +3,7 @@ gcm.cache
 *.spv
 xdg-shell-client-protocol.h
 xdg-shell-protocol.c
+fractional-scale-v1-client-protocol.h
+fractional-scale-v1-protocol.c
+viewporter-client-protocol.h
+viewporter-protocol.c

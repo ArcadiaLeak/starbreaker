@@ -1,4 +1,6 @@
 module;
+#include "fractional-scale-v1-client-protocol.h"
+#include "viewporter-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 #include <poll.h>
 #include <wayland-client.h>
@@ -39,6 +41,20 @@ void HandleRegistryGlobal(void *data, wl_registry *registry, uint32_t global_id,
   if (std::strcmp(protocol, xdg_wm_base_interface.name) == 0)
   {
     SetupXdgWmBase(client, registry, global_id);
+    return;
+  }
+  if (std::strcmp(protocol, wp_viewporter_interface.name) == 0)
+  {
+    client.viewporter = static_cast<wp_viewporter *>(
+        wl_registry_bind(registry, global_id, &wp_viewporter_interface, 1));
+    return;
+  }
+  if (std::strcmp(protocol, wp_fractional_scale_manager_v1_interface.name) == 0)
+  {
+    void *bound_protocol = wl_registry_bind(
+        registry, global_id, &wp_fractional_scale_manager_v1_interface, 1);
+    client.fractional_scale_manager =
+        static_cast<wp_fractional_scale_manager_v1 *>(bound_protocol);
     return;
   }
 }
@@ -157,6 +173,14 @@ void CleanupXdgSurface(WaylandClient &self)
 
 void CleanupWlRegistry(WaylandClient &self)
 {
+  if (self.fractional_scale_manager)
+    wp_fractional_scale_manager_v1_destroy(self.fractional_scale_manager);
+  self.fractional_scale_manager = nullptr;
+
+  if (self.viewporter)
+    wp_viewporter_destroy(self.viewporter);
+  self.viewporter = nullptr;
+
   if (self.wm_base)
     xdg_wm_base_destroy(self.wm_base);
   self.wm_base = nullptr;
