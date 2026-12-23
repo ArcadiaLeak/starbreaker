@@ -1,6 +1,7 @@
 module;
 #include "fractional-scale-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
+#include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 #include <poll.h>
 #include <wayland-client.h>
@@ -55,6 +56,14 @@ void HandleRegistryGlobal(void *data, wl_registry *registry, uint32_t global_id,
         registry, global_id, &wp_fractional_scale_manager_v1_interface, 1);
     client.fractional_scale_manager =
         static_cast<wp_fractional_scale_manager_v1 *>(bound_protocol);
+    return;
+  }
+  if (std::strcmp(protocol, zxdg_decoration_manager_v1_interface.name) == 0)
+  {
+    void *bound_protocol = wl_registry_bind(
+        registry, global_id, &zxdg_decoration_manager_v1_interface, 1);
+    client.decoration_manager =
+        static_cast<zxdg_decoration_manager_v1 *>(bound_protocol);
     return;
   }
 }
@@ -154,18 +163,36 @@ void SetupFractionalScaleAndViewport(WaylandClient &self)
                                       &fractional_scale_listener, &self);
 }
 
+void SetupToplevelDecoration(WaylandClient &self)
+{
+  if (not self.decoration_manager)
+    return;
+  self.toplevel_decoration = zxdg_decoration_manager_v1_get_toplevel_decoration(
+      self.decoration_manager, self.toplevel);
+  zxdg_toplevel_decoration_v1_set_mode(
+      self.toplevel_decoration, ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
+}
+
 void WaylandClient::Setup()
 {
   SetupWlDisplay(*this);
   SetupWlRegistry(*this);
   SetupXdgSurface(*this);
   SetupXdgToplevel(*this);
+  SetupToplevelDecoration(*this);
   SetupFractionalScaleAndViewport(*this);
 
   wl_surface_commit(surface);
   while (not configure_done || not scale_done)
     if (wl_display_dispatch(display) == -1)
       std::terminate();
+}
+
+void CleanupToplevelDecoration(WaylandClient &self)
+{
+  if (self.toplevel_decoration)
+    zxdg_toplevel_decoration_v1_destroy(self.toplevel_decoration);
+  self.toplevel_decoration = nullptr;
 }
 
 void CleanupFrameCallback(WaylandClient &self)
@@ -195,6 +222,10 @@ void CleanupXdgSurface(WaylandClient &self)
 
 void CleanupWlRegistry(WaylandClient &self)
 {
+  if (self.decoration_manager)
+    zxdg_decoration_manager_v1_destroy(self.decoration_manager);
+  self.decoration_manager = nullptr;
+
   if (self.fractional_scale_manager)
     wp_fractional_scale_manager_v1_destroy(self.fractional_scale_manager);
   self.fractional_scale_manager = nullptr;
@@ -238,6 +269,7 @@ void WaylandClient::Cleanup()
 {
   CleanupFrameCallback(*this);
   CleanupFractionalScaleAndViewport(*this);
+  CleanupToplevelDecoration(*this);
   CleanupXdgToplevel(*this);
   CleanupXdgSurface(*this);
   CleanupWlRegistry(*this);
