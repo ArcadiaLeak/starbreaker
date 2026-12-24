@@ -41,7 +41,7 @@ g++-16 -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-vir
 g++-16 -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-virtual-dtor -Wno-sign-compare -Wall -std=c++26 -O0 -g -fmodules -fmodule-only -fno-exceptions -c wgpu_manager.cppm
 g++-16 -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-virtual-dtor -Wno-sign-compare -Wall -std=c++26 -O0 -g -fmodules -fmodule-only -fno-exceptions -c wayland_client.cppm
 g++-16 -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-virtual-dtor -Wno-sign-compare -Wall -std=c++26 -O0 -g -fmodules -fmodule-only -fno-exceptions -c application.cppm
-g++-16 -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-virtual-dtor -Wno-sign-compare -Wall -std=c++26 $(pkg-config --cflags --libs freetype2) -O0 -g -o build/starbreaker main.cpp application.cpp font_manager.cpp wayland_client.cpp wgpu_manager.cpp build/xdg-shell-protocol.o build/fractional-scale-v1-protocol.o build/viewporter-protocol.o build/xdg-decoration-unstable-v1-protocol.o -lwayland-client -lwebgpu_dawn -lfreetype -lharfbuzz -licuuc -fmodules -fno-exceptions
+g++-16 -Wconversion -Wno-sign-conversion -Wimplicit-fallthrough -Wdelete-non-virtual-dtor -Wno-sign-compare -Wall -std=c++26 $(pkg-config --cflags --libs freetype2) -O0 -g -o build/starbreaker main.cpp application.cpp font_manager.cpp wayland_client.cpp wgpu_manager.cpp build/xdg-shell-protocol.o build/fractional-scale-v1-protocol.o build/viewporter-protocol.o build/xdg-decoration-unstable-v1-protocol.o -I ~/skia/out/Release/gen/third_party/dawn/include -I ~/skia/third_party/externals/dawn/include ~/skia/out/Release/libdawn_combined.a -lwayland-client -lfreetype -lharfbuzz -licuuc -fmodules -fno-exceptions
 
 git clone --depth=1 --branch chromium/8195 https://dawn.googlesource.com/dawn
 python3 tools/fetch_dawn_dependencies.py
@@ -57,3 +57,18 @@ cmake -S . -B out/Release -G Ninja \
 cmake --build out/Release -j$(nproc)
 cmake --install out/Release --prefix ./install
 sudo cmake --install out/Release --prefix /usr/local
+
+git clone https://skia.googlesource.com/skia --branch chrome/m159 --depth 1
+python3 tools/git-sync-deps
+bin/gn gen out/Release --args='
+  is_debug = false
+  is_official_build = false
+  skia_enable_graphite = true
+  skia_use_dawn = true
+  skia_enable_ganesh = false
+  skia_use_gl = false
+  skia_use_vulkan = false
+  skia_enable_pdf = false
+  skia_use_x11 = false
+'
+ninja -C out/Release skia

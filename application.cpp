@@ -1,5 +1,7 @@
 module;
 #include "xdg-shell-client-protocol.h"
+#include <dawn/dawn_proc.h>
+#include <dawn/native/DawnNative.h>
 #include <webgpu/webgpu.h>
 module starbreaker.application;
 import std;
@@ -7,6 +9,7 @@ import std;
 void Application::Run()
 {
   wl.Setup();
+  dawnProcSetProcs(&dawn::native::GetProcs());
   wgpu.Setup(wl.display, wl.surface);
   font.Setup();
 
