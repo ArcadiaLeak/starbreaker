@@ -3,6 +3,12 @@ module;
 #include <dawn/dawn_proc.h>
 #include <dawn/native/DawnNative.h>
 #include <webgpu/webgpu.h>
+
+#include "include/gpu/graphite/Context.h"
+#include "include/gpu/graphite/ContextOptions.h"
+#include "include/gpu/graphite/Recorder.h"
+#include "include/gpu/graphite/dawn/DawnBackendContext.h"
+#include "include/gpu/graphite/dawn/DawnUtils.h"
 module starbreaker.application;
 import std;
 
