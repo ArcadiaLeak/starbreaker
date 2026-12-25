@@ -57,7 +57,7 @@ pub const WgpuManager = struct {
         out_adapter.* = adapter;
     }
 
-    pub fn initWgpuAdapter(self: *WgpuManager) !void {
+    fn initWgpuAdapter(self: *WgpuManager) !void {
         const adapter_options = wgpu.WGPURequestAdapterOptions{
             .powerPreference = wgpu.WGPUPowerPreference_HighPerformance,
             .compatibleSurface = self.surface,
@@ -72,15 +72,50 @@ pub const WgpuManager = struct {
             &adapter_options,
             adapter_callback_info,
         );
-        var adapter_wait_info = wgpu.WGPUFutureWaitInfo{ .future = adapter_future };
+        var adapter_wait = wgpu.WGPUFutureWaitInfo{ .future = adapter_future };
         const wait_status = wgpu.wgpuInstanceWaitAny(
             self.instance,
             1,
-            &adapter_wait_info,
+            &adapter_wait,
             std.math.maxInt(u64),
         );
         if (wait_status != wgpu.WGPUWaitStatus_Success or self.adapter == null)
             return error.WgpuAdapterRequestFailed;
+    }
+
+    fn wgpuDeviceCallback(
+        status: wgpu.WGPURequestDeviceStatus,
+        device: wgpu.WGPUDevice,
+        _: wgpu.WGPUStringView,
+        userdata1: ?*anyopaque,
+        _: ?*anyopaque,
+    ) callconv(.c) void {
+        if (status != wgpu.WGPURequestDeviceStatus_Success) return;
+        const out_device: *wgpu.WGPUDevice = @ptrCast(@alignCast(userdata1.?));
+        out_device.* = device;
+    }
+
+    fn initWgpuDevice(self: *WgpuManager) !void {
+        const device_descriptor = wgpu.WGPUDeviceDescriptor{};
+        const device_callback_info = wgpu.WGPURequestDeviceCallbackInfo{
+            .mode = wgpu.WGPUCallbackMode_WaitAnyOnly,
+            .callback = wgpuDeviceCallback,
+            .userdata1 = @ptrCast(&self.device),
+        };
+        const device_future = wgpu.wgpuAdapterRequestDevice(
+            self.adapter,
+            &device_descriptor,
+            device_callback_info,
+        );
+        var device_wait = wgpu.WGPUFutureWaitInfo{ .future = device_future };
+        const wait_status = wgpu.wgpuInstanceWaitAny(
+            self.instance,
+            1,
+            &device_wait,
+            std.math.maxInt(u64),
+        );
+        if (wait_status != wgpu.WGPUWaitStatus_Success or self.device == null)
+            return error.WgpuDeviceRequestFailed;
     }
 
     pub fn init(
@@ -91,6 +126,7 @@ pub const WgpuManager = struct {
         try self.initWgpuInstance();
         try self.initWgpuSurface(wldisplay, wlsurface);
         try self.initWgpuAdapter();
+        try self.initWgpuDevice();
     }
 
     fn deinitWgpuInstance(self: *WgpuManager) void {
@@ -108,7 +144,13 @@ pub const WgpuManager = struct {
         self.adapter = null;
     }
 
+    fn deinitWgpuDevice(self: *WgpuManager) void {
+        if (self.device) |device| wgpu.wgpuDeviceRelease(device);
+        self.device = null;
+    }
+
     pub fn deinit(self: *WgpuManager) void {
+        self.deinitWgpuDevice();
         self.deinitWgpuAdapter();
         self.deinitWgpuSurface();
         self.deinitWgpuInstance();
