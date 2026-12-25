@@ -118,6 +118,34 @@ pub const WgpuManager = struct {
             return error.WgpuDeviceRequestFailed;
     }
 
+    fn findSurfaceFormat(
+        self: *WgpuManager,
+        capabilities: *const wgpu.WGPUSurfaceCapabilities,
+    ) !void {
+        const formats = capabilities.formats[0..capabilities.formatCount];
+        for (formats) |format| {
+            if (format == wgpu.WGPUTextureFormat_RGBA8Unorm) {
+                self.surface_format = format;
+                return;
+            }
+        }
+        if (self.surface_format == wgpu.WGPUTextureFormat_Undefined)
+            return error.UnsupportedSurfaceFormat;
+    }
+
+    fn findPresentMode(
+        self: *WgpuManager,
+        capabilities: *const wgpu.WGPUSurfaceCapabilities,
+    ) void {
+        const present_modes = capabilities.presentModes[0..capabilities.presentModeCount];
+        for (present_modes) |mode| {
+            if (mode == wgpu.WGPUPresentMode_Mailbox) {
+                self.present_mode = mode;
+                return;
+            }
+        }
+    }
+
     pub fn init(
         self: *WgpuManager,
         wldisplay: ?*wl.wl_display,
@@ -127,6 +155,17 @@ pub const WgpuManager = struct {
         try self.initWgpuSurface(wldisplay, wlsurface);
         try self.initWgpuAdapter();
         try self.initWgpuDevice();
+        self.queue = wgpu.wgpuDeviceGetQueue(self.device);
+
+        var capabilities = wgpu.WGPUSurfaceCapabilities{};
+        _ = wgpu.wgpuSurfaceGetCapabilities(
+            self.surface,
+            self.adapter,
+            &capabilities,
+        );
+        try self.findSurfaceFormat(&capabilities);
+        self.findPresentMode(&capabilities);
+        wgpu.wgpuSurfaceCapabilitiesFreeMembers(capabilities);
     }
 
     fn deinitWgpuInstance(self: *WgpuManager) void {
@@ -149,7 +188,15 @@ pub const WgpuManager = struct {
         self.device = null;
     }
 
+    fn deinitWgpuQueue(self: *WgpuManager) void {
+        if (self.queue) |queue| wgpu.wgpuQueueRelease(queue);
+        self.queue = null;
+    }
+
     pub fn deinit(self: *WgpuManager) void {
+        if (self.surface) |surface|
+            wgpu.wgpuSurfaceUnconfigure(surface);
+        self.deinitWgpuQueue();
         self.deinitWgpuDevice();
         self.deinitWgpuAdapter();
         self.deinitWgpuSurface();
