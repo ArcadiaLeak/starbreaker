@@ -8,10 +8,13 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
-        .link_libc = false,
+        .link_libc = true,
+        .link_libcpp = true,
     });
 
     exe_module.linkSystemLibrary("wayland-client", .{});
+    exe_module.linkSystemLibrary("webgpu_dawn", .{});
+
     exe_module.addObjectFile(b.path("build/fractional-scale-v1-protocol.o"));
     exe_module.addObjectFile(b.path("build/viewporter-protocol.o"));
     exe_module.addObjectFile(b.path("build/xdg-decoration-unstable-v1-protocol.o"));

@@ -47,6 +47,11 @@ git clone --depth=1 --branch chromium/8195 https://dawn.googlesource.com/dawn
 python3 tools/fetch_dawn_dependencies.py
 cmake -S . -B out/Release -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang \
+  -DCMAKE_CXX_COMPILER=clang++ \
+  -DCMAKE_CXX_FLAGS="-stdlib=libc++" \
+  -DCMAKE_EXE_LINKER_FLAGS="-stdlib=libc++ -lc++abi" \
+  -DCMAKE_SHARED_LINKER_FLAGS="-stdlib=libc++ -lc++abi" \
   -DDAWN_ENABLE_INSTALL=ON \
   -DDAWN_USE_WAYLAND=ON \
   -DDAWN_USE_X11=ON \

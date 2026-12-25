@@ -11,5 +11,6 @@ xdg-decoration-unstable-v1-client-protocol.h
 xdg-decoration-unstable-v1-protocol.c
 
 src/wayland_extern.zig
+src/webgpu_extern.zig
 .zig-cache
 zig-out

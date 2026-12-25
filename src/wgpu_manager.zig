@@ -1,0 +1,116 @@
+const std = @import("std");
+const wgpu = @import("webgpu_extern.zig");
+const wl = @import("wayland_extern.zig");
+
+pub const WgpuManager = struct {
+    instance: wgpu.WGPUInstance = null,
+    surface: wgpu.WGPUSurface = null,
+    adapter: wgpu.WGPUAdapter = null,
+    device: wgpu.WGPUDevice = null,
+    queue: wgpu.WGPUQueue = null,
+    surface_format: wgpu.WGPUTextureFormat = wgpu.WGPUTextureFormat_Undefined,
+    present_mode: wgpu.WGPUPresentMode = wgpu.WGPUPresentMode_Fifo,
+
+    configured_w: c_int = 0,
+    configured_h: c_int = 0,
+
+    fn initWgpuInstance(self: *WgpuManager) !void {
+        const features = [_]wgpu.WGPUInstanceFeatureName{
+            wgpu.WGPUInstanceFeatureName_TimedWaitAny,
+        };
+        const inst_desc = wgpu.WGPUInstanceDescriptor{
+            .requiredFeatureCount = features.len,
+            .requiredFeatures = &features,
+        };
+        self.instance = wgpu.wgpuCreateInstance(&inst_desc) orelse
+            return error.WgpuInstanceCreateFailed;
+    }
+
+    pub fn initWgpuSurface(
+        self: *WgpuManager,
+        wldisplay: ?*wl.wl_display,
+        wlsurface: ?*wl.wl_surface,
+    ) !void {
+        var wayland_src = wgpu.WGPUSurfaceSourceWaylandSurface{
+            .chain = .{ .sType = wgpu.WGPUSType_SurfaceSourceWaylandSurface },
+            .display = wldisplay,
+            .surface = wlsurface,
+        };
+        const surface_descriptor = wgpu.WGPUSurfaceDescriptor{
+            .nextInChain = &wayland_src.chain,
+        };
+        self.surface = wgpu.wgpuInstanceCreateSurface(
+            self.instance,
+            &surface_descriptor,
+        ) orelse return error.WgpuSurfaceCreateFailed;
+    }
+
+    fn wgpuAdapterCallback(
+        status: wgpu.WGPURequestAdapterStatus,
+        adapter: wgpu.WGPUAdapter,
+        _: wgpu.WGPUStringView,
+        userdata1: ?*anyopaque,
+        _: ?*anyopaque,
+    ) callconv(.c) void {
+        if (status != wgpu.WGPURequestAdapterStatus_Success) return;
+        const out_adapter: *wgpu.WGPUAdapter = @ptrCast(@alignCast(userdata1.?));
+        out_adapter.* = adapter;
+    }
+
+    pub fn initWgpuAdapter(self: *WgpuManager) !void {
+        const adapter_options = wgpu.WGPURequestAdapterOptions{
+            .powerPreference = wgpu.WGPUPowerPreference_HighPerformance,
+            .compatibleSurface = self.surface,
+        };
+        const adapter_callback_info = wgpu.WGPURequestAdapterCallbackInfo{
+            .mode = wgpu.WGPUCallbackMode_WaitAnyOnly,
+            .callback = wgpuAdapterCallback,
+            .userdata1 = @ptrCast(&self.adapter),
+        };
+        const adapter_future = wgpu.wgpuInstanceRequestAdapter(
+            self.instance,
+            &adapter_options,
+            adapter_callback_info,
+        );
+        var adapter_wait_info = wgpu.WGPUFutureWaitInfo{ .future = adapter_future };
+        const wait_status = wgpu.wgpuInstanceWaitAny(
+            self.instance,
+            1,
+            &adapter_wait_info,
+            std.math.maxInt(u64),
+        );
+        if (wait_status != wgpu.WGPUWaitStatus_Success or self.adapter == null)
+            return error.WgpuAdapterRequestFailed;
+    }
+
+    pub fn init(
+        self: *WgpuManager,
+        wldisplay: ?*wl.wl_display,
+        wlsurface: ?*wl.wl_surface,
+    ) !void {
+        try self.initWgpuInstance();
+        try self.initWgpuSurface(wldisplay, wlsurface);
+        try self.initWgpuAdapter();
+    }
+
+    fn deinitWgpuInstance(self: *WgpuManager) void {
+        if (self.instance) |instance| wgpu.wgpuInstanceRelease(instance);
+        self.instance = null;
+    }
+
+    fn deinitWgpuSurface(self: *WgpuManager) void {
+        if (self.surface) |surface| wgpu.wgpuSurfaceRelease(surface);
+        self.surface = null;
+    }
+
+    fn deinitWgpuAdapter(self: *WgpuManager) void {
+        if (self.adapter) |adapter| wgpu.wgpuAdapterRelease(adapter);
+        self.adapter = null;
+    }
+
+    pub fn deinit(self: *WgpuManager) void {
+        self.deinitWgpuAdapter();
+        self.deinitWgpuSurface();
+        self.deinitWgpuInstance();
+    }
+};
