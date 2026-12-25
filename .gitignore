@@ -10,6 +10,6 @@ viewporter-protocol.c
 xdg-decoration-unstable-v1-client-protocol.h
 xdg-decoration-unstable-v1-protocol.c
 
+src/wayland_all.zig
 .zig-cache
 zig-out
-wayland_all.zig

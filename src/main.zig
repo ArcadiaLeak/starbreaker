@@ -1,4 +1,5 @@
 const std = @import("std");
+const wayland_client = @import("wayland_client.zig");
 
 pub fn main(init: std.process.Init) !void {
   std.debug.print("All your {s} are belong to us.\n", .{"codebase"});
@@ -7,4 +8,6 @@ pub fn main(init: std.process.Init) !void {
   const args = try init.minimal.args.toSlice(arena);
   for (args) |arg|
     std.log.info("arg: {s}", .{arg});
+
+  _ = wayland_client.WaylandClient{};
 }
