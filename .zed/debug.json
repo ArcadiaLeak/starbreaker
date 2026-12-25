@@ -16,7 +16,7 @@
     "adapter": "GDB",
     "label": "Zig (GDB)",
     "request": "launch",
-    "program": "./build/starbreaker_zig",
+    "program": "./zig-out/bin/starbreaker",
     "args": [],
     "stopAtBeginningOfMainSubprogram": true,
     "cwd": "/home/evgenii/starbreaker",

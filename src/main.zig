@@ -1,13 +1,15 @@
 const std = @import("std");
-const wayland_client = @import("wayland_client.zig");
+const wl = @import("wayland_client.zig");
 
 pub fn main(init: std.process.Init) !void {
-  std.debug.print("All your {s} are belong to us.\n", .{"codebase"});
+    std.debug.print("All your {s} are belong to us.\n", .{"codebase"});
 
-  const arena: std.mem.Allocator = init.arena.allocator();
-  const args = try init.minimal.args.toSlice(arena);
-  for (args) |arg|
-    std.log.info("arg: {s}", .{arg});
+    const arena: std.mem.Allocator = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
+    for (args) |arg|
+        std.log.info("arg: {s}", .{arg});
 
-  _ = wayland_client.WaylandClient{};
+    var client = wl.WaylandClient{};
+    try client.initWlDisplay();
+    try client.initWlRegistry();
 }
