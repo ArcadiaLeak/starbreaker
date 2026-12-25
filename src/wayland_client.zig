@@ -276,6 +276,27 @@ pub const WaylandClient = struct {
         self.viewport = null;
     }
 
+    pub fn processEvents(self: *WaylandClient) void {
+        while (wl.wl_display_prepare_read(self.display) != 0)
+            _ = wl.wl_display_dispatch_pending(self.display);
+        _ = wl.wl_display_flush(self.display);
+
+        var poll_items = [_]std.posix.pollfd{
+            .{
+                .fd = wl.wl_display_get_fd(self.display),
+                .events = std.posix.POLL.IN,
+                .revents = 0,
+            },
+        };
+        const timeout_ms: i32 = if (self.frame_callback == null) 0 else -1;
+        const ready = std.posix.poll(&poll_items, timeout_ms) catch 0;
+        if (ready > 0)
+            _ = wl.wl_display_read_events(self.display)
+        else
+            wl.wl_display_cancel_read(self.display);
+        _ = wl.wl_display_dispatch_pending(self.display);
+    }
+
     pub fn deinit(self: *WaylandClient) void {
         self.deinitFrameCallback();
         self.deinitFractionalScaleAndViewport();

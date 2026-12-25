@@ -202,4 +202,19 @@ pub const WgpuManager = struct {
         self.deinitWgpuSurface();
         self.deinitWgpuInstance();
     }
+
+    pub fn configureWgpuSurface(self: *WgpuManager, w: c_int, h: c_int) void {
+        const config = wgpu.WGPUSurfaceConfiguration{
+            .device = self.device,
+            .format = self.surface_format,
+            .usage = wgpu.WGPUTextureUsage_RenderAttachment,
+            .width = @intCast(w),
+            .height = @intCast(h),
+            .alphaMode = wgpu.WGPUCompositeAlphaMode_Auto,
+            .presentMode = self.present_mode,
+        };
+        wgpu.wgpuSurfaceConfigure(self.surface, &config);
+        self.configured_w = w;
+        self.configured_h = h;
+    }
 };
