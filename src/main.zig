@@ -10,6 +10,6 @@ pub fn main(init: std.process.Init) !void {
         std.log.info("arg: {s}", .{arg});
 
     var client = wl.WaylandClient{};
-    try client.initWlDisplay();
-    try client.initWlRegistry();
+    try client.init();
+    defer client.deinit();
 }

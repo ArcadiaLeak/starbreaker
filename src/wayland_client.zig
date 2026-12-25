@@ -1,5 +1,5 @@
 const std = @import("std");
-const wl = @import("wayland_all.zig");
+const wl = @import("wayland_extern.zig");
 
 pub const WaylandClient = struct {
     compositor: ?*wl.wl_compositor = null,
@@ -28,7 +28,7 @@ pub const WaylandClient = struct {
     scale_done: bool = false,
     running: bool = true,
 
-    pub fn initWlDisplay(self: *WaylandClient) !void {
+    fn initWlDisplay(self: *WaylandClient) !void {
         self.display = wl.wl_display_connect(null) orelse
             return error.WaylandConnectFailed;
     }
@@ -40,9 +40,9 @@ pub const WaylandClient = struct {
         protocol: [*c]const u8,
         version: u32,
     ) callconv(.c) void {
+        _ = version;
         const client: *WaylandClient = @ptrCast(@alignCast(data));
         const proto_span = std.mem.span(protocol);
-        _ = version;
 
         if (std.mem.eql(u8, proto_span, std.mem.span(wl.wl_compositor_interface.name))) {
             client.compositor = @ptrCast(
@@ -54,6 +54,7 @@ pub const WaylandClient = struct {
             client.wm_base = @ptrCast(
                 wl.wl_registry_bind(registry, global_id, &wl.xdg_wm_base_interface, 1),
             );
+            _ = wl.xdg_wm_base_add_listener(client.wm_base, &wm_base_listener, client);
             return;
         }
         if (std.mem.eql(u8, proto_span, std.mem.span(wl.wp_viewporter_interface.name))) {
@@ -75,7 +76,6 @@ pub const WaylandClient = struct {
             return;
         }
     }
-
     fn handleRegistryGlobalRemove(
         data: ?*anyopaque,
         registry: ?*wl.wl_registry,
@@ -85,17 +85,204 @@ pub const WaylandClient = struct {
         _ = registry;
         _ = name;
     }
-
     const registry_listener: wl.wl_registry_listener = .{
         .global = handleRegistryGlobal,
         .global_remove = handleRegistryGlobalRemove,
     };
 
-    pub fn initWlRegistry(self: *WaylandClient) !void {
+    fn initWlRegistry(self: *WaylandClient) !void {
         self.registry = wl.wl_display_get_registry(self.display);
         _ = wl.wl_registry_add_listener(self.registry, &registry_listener, self);
         _ = wl.wl_display_roundtrip(self.display);
         if (self.compositor == null or self.wm_base == null)
             return error.MissingWaylandGlobals;
+    }
+
+    fn handleXdgWmBasePing(
+        data: ?*anyopaque,
+        wm_base: ?*wl.xdg_wm_base,
+        serial: u32,
+    ) callconv(.c) void {
+        _ = data;
+        wl.xdg_wm_base_pong(wm_base, serial);
+    }
+    const wm_base_listener: wl.xdg_wm_base_listener = .{
+        .ping = handleXdgWmBasePing,
+    };
+
+    fn handleXdgSurfaceConfigure(
+        data: ?*anyopaque,
+        xdgsurface: ?*wl.xdg_surface,
+        serial: u32,
+    ) callconv(.c) void {
+        wl.xdg_surface_ack_configure(xdgsurface, serial);
+        const client: *WaylandClient = @ptrCast(@alignCast(data));
+        client.configure_done = true;
+    }
+    const xdgsurface_listener: wl.xdg_surface_listener = .{
+        .configure = handleXdgSurfaceConfigure,
+    };
+
+    pub fn initXdgSurface(self: *WaylandClient) void {
+        self.surface = wl.wl_compositor_create_surface(self.compositor);
+        self.xdgsurface = wl.xdg_wm_base_get_xdg_surface(self.wm_base, self.surface);
+        _ = wl.xdg_surface_add_listener(self.xdgsurface, &xdgsurface_listener, self);
+    }
+
+    fn handleXdgToplevelConfigure(
+        data: ?*anyopaque,
+        toplevel: ?*wl.xdg_toplevel,
+        w: i32,
+        h: i32,
+        states: ?*wl.wl_array,
+    ) callconv(.c) void {
+        _ = toplevel;
+        _ = states;
+        const app: *WaylandClient = @ptrCast(@alignCast(data));
+        if (w > 0) app.w = w;
+        if (h > 0) app.h = h;
+    }
+
+    fn handleXdgToplevelClose(
+        data: ?*anyopaque,
+        toplevel: ?*wl.xdg_toplevel,
+    ) callconv(.c) void {
+        _ = toplevel;
+        const client: *WaylandClient = @ptrCast(@alignCast(data));
+        client.running = false;
+    }
+    const toplevel_listener: wl.xdg_toplevel_listener = .{
+        .configure = handleXdgToplevelConfigure,
+        .close = handleXdgToplevelClose,
+    };
+
+    pub fn initXdgToplevel(self: *WaylandClient) void {
+        self.toplevel = wl.xdg_surface_get_toplevel(self.xdgsurface);
+        _ = wl.xdg_toplevel_add_listener(self.toplevel, &toplevel_listener, self);
+        wl.xdg_toplevel_set_title(self.toplevel, "First Wayland Window");
+    }
+
+    pub fn initToplevelDecoration(self: *WaylandClient) void {
+        const decoration_manager = self.decoration_manager orelse return;
+        self.toplevel_decoration = wl.zxdg_decoration_manager_v1_get_toplevel_decoration(
+            decoration_manager,
+            self.toplevel,
+        );
+        wl.zxdg_toplevel_decoration_v1_set_mode(
+            self.toplevel_decoration,
+            wl.ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE,
+        );
+    }
+
+    fn handlePreferredScale(
+        data: ?*anyopaque,
+        fractional_scale: ?*wl.wp_fractional_scale_v1,
+        scale: u32,
+    ) callconv(.c) void {
+        _ = fractional_scale;
+        const client: *WaylandClient = @ptrCast(@alignCast(data));
+        client.display_scale = @as(f64, @floatFromInt(scale)) / 120.0;
+        client.scale_done = true;
+    }
+    const fractional_scale_listener: wl.wp_fractional_scale_v1_listener = .{
+        .preferred_scale = handlePreferredScale,
+    };
+
+    pub fn initFractionalScaleAndViewport(self: *WaylandClient) !void {
+        const fractional_scale_manager = self.fractional_scale_manager orelse
+            return error.MissingFractionalScaleManager;
+        const viewporter = self.viewporter orelse return error.MissingViewporter;
+
+        self.fractional_scale = wl.wp_fractional_scale_manager_v1_get_fractional_scale(
+            fractional_scale_manager,
+            self.surface,
+        );
+        self.viewport = wl.wp_viewporter_get_viewport(viewporter, self.surface);
+
+        _ = wl.wp_fractional_scale_v1_add_listener(
+            self.fractional_scale,
+            &fractional_scale_listener,
+            self,
+        );
+    }
+
+    pub fn init(self: *WaylandClient) !void {
+        try self.initWlDisplay();
+        try self.initWlRegistry();
+        self.initXdgSurface();
+        self.initXdgToplevel();
+        self.initToplevelDecoration();
+        try self.initFractionalScaleAndViewport();
+
+        wl.wl_surface_commit(self.surface);
+        while (!self.configure_done or !self.scale_done)
+            if (wl.wl_display_dispatch(self.display) == -1)
+                return error.WaylandDispatchFailed;
+    }
+
+    fn deinitToplevelDecoration(self: *WaylandClient) void {
+        if (self.toplevel_decoration) |dec| wl.zxdg_toplevel_decoration_v1_destroy(dec);
+        self.toplevel_decoration = null;
+    }
+
+    fn deinitFrameCallback(self: *WaylandClient) void {
+        if (self.frame_callback) |cb| wl.wl_callback_destroy(cb);
+        self.frame_callback = null;
+    }
+
+    fn deinitXdgToplevel(self: *WaylandClient) void {
+        if (self.toplevel) |toplevel| wl.xdg_toplevel_destroy(toplevel);
+        self.toplevel = null;
+    }
+
+    fn deinitXdgSurface(self: *WaylandClient) void {
+        if (self.xdgsurface) |xdgsurface| wl.xdg_surface_destroy(xdgsurface);
+        self.xdgsurface = null;
+
+        if (self.surface) |surface| wl.wl_surface_destroy(surface);
+        self.surface = null;
+    }
+
+    fn deinitWlRegistry(self: *WaylandClient) void {
+        if (self.decoration_manager) |dm| wl.zxdg_decoration_manager_v1_destroy(dm);
+        self.decoration_manager = null;
+
+        if (self.fractional_scale_manager) |fsm| wl.wp_fractional_scale_manager_v1_destroy(fsm);
+        self.fractional_scale_manager = null;
+
+        if (self.viewporter) |vp| wl.wp_viewporter_destroy(vp);
+        self.viewporter = null;
+
+        if (self.wm_base) |wm_base| wl.xdg_wm_base_destroy(wm_base);
+        self.wm_base = null;
+
+        if (self.compositor) |comp| wl.wl_compositor_destroy(comp);
+        self.compositor = null;
+
+        if (self.registry) |reg| wl.wl_registry_destroy(reg);
+        self.registry = null;
+    }
+
+    fn deinitWlDisplay(self: *WaylandClient) void {
+        if (self.display) |display| wl.wl_display_disconnect(display);
+        self.display = null;
+    }
+
+    fn deinitFractionalScaleAndViewport(self: *WaylandClient) void {
+        if (self.fractional_scale) |fs| wl.wp_fractional_scale_v1_destroy(fs);
+        self.fractional_scale = null;
+
+        if (self.viewport) |vp| wl.wp_viewport_destroy(vp);
+        self.viewport = null;
+    }
+
+    pub fn deinit(self: *WaylandClient) void {
+        self.deinitFrameCallback();
+        self.deinitFractionalScaleAndViewport();
+        self.deinitToplevelDecoration();
+        self.deinitXdgToplevel();
+        self.deinitXdgSurface();
+        self.deinitWlRegistry();
+        self.deinitWlDisplay();
     }
 };
