@@ -10,6 +10,7 @@ viewporter-protocol.c
 xdg-decoration-unstable-v1-client-protocol.h
 xdg-decoration-unstable-v1-protocol.c
 
+src/font_extern.zig
 src/wayland_extern.zig
 src/webgpu_extern.zig
 .zig-cache

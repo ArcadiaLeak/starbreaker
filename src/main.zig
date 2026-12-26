@@ -1,4 +1,5 @@
 const std = @import("std");
+const font = @import("font_manager.zig");
 const wl = @import("wayland_client.zig");
 const wgpu = @import("wgpu_manager.zig");
 
@@ -45,6 +46,10 @@ pub fn main(init: std.process.Init) !void {
         wayland_client.surface,
     );
     defer wgpu_manager.deinit();
+
+    var font_manager = font.FontManager{};
+    try font_manager.init();
+    defer font_manager.deinit();
 
     while (wayland_client.running)
         iterate(&wayland_client, &wgpu_manager);
