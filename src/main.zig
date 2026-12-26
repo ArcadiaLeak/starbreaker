@@ -53,8 +53,13 @@ pub fn main(init: std.process.Init) !void {
     try font_manager.init();
     defer font_manager.deinit();
 
+    const atlas_w: c_int = 512;
+    const atlas_h: c_int = 512;
+    const nodes = try arena.alloc(skyline.SkylineNode, atlas_w);
+    defer arena.free(nodes);
+
     var skyline_packer = skyline.SkylinePacker{};
-    try skyline_packer.init(&.{});
+    try skyline_packer.init(atlas_w, atlas_h, nodes);
     defer skyline_packer.deinit();
 
     while (wayland_client.running)
