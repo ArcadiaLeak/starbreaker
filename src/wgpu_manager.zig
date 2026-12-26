@@ -217,4 +217,48 @@ pub const WgpuManager = struct {
         self.configured_w = w;
         self.configured_h = h;
     }
+
+    pub fn iterate(self: *WgpuManager) void {
+        var surface_texture: wgpu.WGPUSurfaceTexture = undefined;
+        wgpu.wgpuSurfaceGetCurrentTexture(
+            self.surface,
+            &surface_texture,
+        );
+        switch (surface_texture.status) {
+            wgpu.WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal,
+            wgpu.WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal,
+            => {},
+            else => return,
+        }
+
+        const view = wgpu.wgpuTextureCreateView(surface_texture.texture, null);
+        const encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, null);
+
+        const color_attachments = [_]wgpu.WGPURenderPassColorAttachment{.{
+            .view = view,
+            .depthSlice = wgpu.WGPU_DEPTH_SLICE_UNDEFINED,
+            .loadOp = wgpu.WGPULoadOp_Clear,
+            .storeOp = wgpu.WGPUStoreOp_Store,
+            .clearValue = .{ .r = 0.08, .g = 0.08, .b = 0.10, .a = 1.0 },
+        }};
+        const render_pass_descriptor = wgpu.WGPURenderPassDescriptor{
+            .colorAttachmentCount = color_attachments.len,
+            .colorAttachments = &color_attachments,
+        };
+        const render_pass = wgpu.wgpuCommandEncoderBeginRenderPass(
+            encoder,
+            &render_pass_descriptor,
+        );
+        wgpu.wgpuRenderPassEncoderEnd(render_pass);
+        wgpu.wgpuRenderPassEncoderRelease(render_pass);
+
+        const cmd = wgpu.wgpuCommandEncoderFinish(encoder, null);
+        wgpu.wgpuQueueSubmit(self.queue, 1, &cmd);
+        _ = wgpu.wgpuSurfacePresent(self.surface);
+
+        wgpu.wgpuCommandBufferRelease(cmd);
+        wgpu.wgpuCommandEncoderRelease(encoder);
+        wgpu.wgpuTextureViewRelease(view);
+        wgpu.wgpuTextureRelease(surface_texture.texture);
+    }
 };

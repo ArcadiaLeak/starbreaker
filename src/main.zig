@@ -23,6 +23,8 @@ fn iterate(
     if (wayland_client.frame_callback != null or !wayland_client.running)
         return;
     configureWgpuSurface(wayland_client, wgpu_manager);
+    wgpu_manager.iterate();
+    wayland_client.requestSurfaceFrame();
 }
 
 pub fn main(init: std.process.Init) !void {

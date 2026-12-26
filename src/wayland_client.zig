@@ -297,6 +297,25 @@ pub const WaylandClient = struct {
         _ = wl.wl_display_dispatch_pending(self.display);
     }
 
+    fn handleFrameDone(data: ?*anyopaque, callback: ?*wl.wl_callback, time: u32) callconv(.c) void {
+        _ = time;
+        const client: *WaylandClient = @ptrCast(@alignCast(data));
+        wl.wl_callback_destroy(callback);
+        client.frame_callback = null;
+    }
+    const frame_listener: wl.wl_callback_listener = .{
+        .done = handleFrameDone,
+    };
+
+    pub fn requestSurfaceFrame(self: *WaylandClient) void {
+        self.frame_callback = wl.wl_surface_frame(self.surface);
+        _ = wl.wl_callback_add_listener(
+            self.frame_callback,
+            &frame_listener,
+            self,
+        );
+    }
+
     pub fn deinit(self: *WaylandClient) void {
         self.deinitFrameCallback();
         self.deinitFractionalScaleAndViewport();
