@@ -62,6 +62,13 @@ pub fn main(init: std.process.Init) !void {
     try skyline_packer.init(atlas_w, atlas_h, nodes);
     defer skyline_packer.deinit();
 
+    var rects = [_]skyline.SkylineRect{
+        .{ .id = 0, .w = 100, .h = 50 },
+        .{ .id = 1, .w = 200, .h = 150 },
+        .{ .id = 2, .w = 64, .h = 64 },
+    };
+    try skyline_packer.packRects(&rects);
+
     while (wayland_client.running)
         iterate(&wayland_client, &wgpu_manager);
 }

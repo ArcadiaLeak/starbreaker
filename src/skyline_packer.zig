@@ -1,5 +1,14 @@
 const std = @import("std");
 
+pub const SkylineRect = struct {
+    id: c_int = 0,
+    was_packed: bool = false,
+    w: c_int = 0,
+    h: c_int = 0,
+    x: c_int = 0,
+    y: c_int = 0,
+};
+
 pub const SkylineNode = struct {
     x: c_int = 0,
     y: c_int = 0,
@@ -44,5 +53,13 @@ pub const SkylinePacker = struct {
 
     pub fn deinit(self: *SkylinePacker) void {
         _ = self;
+    }
+
+    pub fn packRects(
+        self: *SkylinePacker,
+        rects: []SkylineRect,
+    ) !void {
+        _ = self;
+        _ = rects;
     }
 };
