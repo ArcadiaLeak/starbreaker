@@ -15,8 +15,11 @@ pub const SkylinePacker = struct {
     free_head: ?*SkylineNode = null,
     extra: [2]SkylineNode = .{ .{}, .{} },
 
-    pub fn init(self: *SkylinePacker) !void {
+    pub fn init(self: *SkylinePacker, nodes: []SkylineNode) !void {
         _ = self;
+        for (0..nodes.len - 1) |i|
+            nodes[i].next = &nodes[i + 1];
+        nodes[nodes.len - 1].next = null;
     }
 
     pub fn deinit(self: *SkylinePacker) void {

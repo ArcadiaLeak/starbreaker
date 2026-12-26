@@ -54,7 +54,7 @@ pub fn main(init: std.process.Init) !void {
     defer font_manager.deinit();
 
     var skyline_packer = skyline.SkylinePacker{};
-    try skyline_packer.init();
+    try skyline_packer.init(&.{});
     defer skyline_packer.deinit();
 
     while (wayland_client.running)
