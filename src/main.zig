@@ -1,5 +1,7 @@
 const std = @import("std");
+
 const font = @import("font_manager.zig");
+const skyline = @import("skyline_packer.zig");
 const wl = @import("wayland_client.zig");
 const wgpu = @import("wgpu_manager.zig");
 
@@ -50,6 +52,10 @@ pub fn main(init: std.process.Init) !void {
     var font_manager = font.FontManager{};
     try font_manager.init();
     defer font_manager.deinit();
+
+    var skyline_packer = skyline.SkylinePacker{};
+    try skyline_packer.init();
+    defer skyline_packer.deinit();
 
     while (wayland_client.running)
         iterate(&wayland_client, &wgpu_manager);
