@@ -65,38 +65,48 @@ pub const SkylinePacker = struct {
         self: *SkylinePacker,
         rects: []SkylineRect,
     ) !void {
-        _ = self;
         for (rects, 0..) |*rect, i|
             rect.was_packed = @intCast(i);
         std.mem.sortUnstable(SkylineRect, rects, {}, rectHeightLessThan);
+        _ = self.packRectangle(rects[0].w, rects[0].h);
     }
 
     const FindResult = struct {
-        x: c_int = 0,
-        y: c_int = 0,
-        prev_link: ?**SkylineNode = null,
+        x: c_int,
+        y: c_int,
+        prev_link: ?**SkylineNode,
     };
 
-    fn findBestPos(self: *SkylinePacker, param_w: c_int, h: c_int) FindResult {
-        const w: c_int = (param_w + self.alignment - 1) -
-            param_w % self.alignment;
+    fn packRectangle(self: *SkylinePacker, w: c_int, h: c_int) FindResult {
+        const result = self.findBestPos(w, h);
+        return result;
+    }
+
+    fn findBestPos(self: *SkylinePacker, orig_w: c_int, h: c_int) FindResult {
+        const ceil_w: c_int = orig_w + self.alignment - 1;
+        const w: c_int = ceil_w - @rem(ceil_w, self.alignment);
+        std.debug.assert(@rem(w, self.alignment) == 0);
         if (w > self.w or h > self.h)
-            return .{};
+            return .{ .x = 0, .y = 0, .prev_link = null };
 
         var node: *SkylineNode = self.active_head;
         var prev: **SkylineNode = &self.active_head;
         var best_y: c_int = 1 << 30;
         var best: ?**SkylineNode = null;
-        while (node.x + w <= self.width) : ({
-            prev = &node.next;
-            node = node.next;
+        while (node.x + w <= self.w) : ({
+            prev = &node.next.?;
+            node = node.next.?;
         }) {
-            const y = findMinY(self, node, node.x, w);
-            if (y >= best_y)
-                continue;
-            best_y = y;
-            best = prev;
+            const y = self.findMinY(node, node.x, w);
+            if (y < best_y) {
+                best_y = y;
+                best = prev;
+            }
         }
+
+        const best_x: c_int =
+            if (best) |bnode| bnode.*.x else 0;
+        return .{ .x = best_x, .y = best_y, .prev_link = best };
     }
 
     fn findMinY(
@@ -105,15 +115,14 @@ pub const SkylinePacker = struct {
         x0: c_int,
         width: c_int,
     ) c_int {
-        const x1: c_int = x0 + width;
         var node: *SkylineNode = first;
 
         _ = self;
-        std.debug.assert(node.next.x > x0);
+        std.debug.assert(node.next.?.x > x0);
         std.debug.assert(node.x <= x0);
 
         var min_y: c_int = 0;
-        while (node.x < x1) : (node = node.next) {
+        while (node.x < x0 + width) : (node = node.next.?) {
             if (node.y > min_y)
                 min_y = node.y;
         }
