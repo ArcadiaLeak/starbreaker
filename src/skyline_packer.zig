@@ -20,8 +20,8 @@ pub const SkylinePacker = struct {
     h: c_int = 0,
     alignment: c_int = 0,
     num_nodes: c_int = 0,
-    active_head: ?*SkylineNode = null,
-    free_head: ?*SkylineNode = null,
+    active_head: *SkylineNode = undefined,
+    free_head: *SkylineNode = undefined,
     extra: [2]SkylineNode = .{ .{}, .{} },
 
     pub fn init(
@@ -71,82 +71,37 @@ pub const SkylinePacker = struct {
         std.mem.sortUnstable(SkylineRect, rects, {}, rectHeightLessThan);
     }
 
-    // static stbrp__findresult stbrp__skyline_pack_rectangle(stbrp_context *context, int width, int height)
-    // {
-    //    // find best position according to heuristic
-    //    stbrp__findresult res = stbrp__skyline_find_best_pos(context, width, height);
-    //    stbrp_node *node, *cur;
-    //
-    //    // bail if:
-    //    //    1. it failed
-    //    //    2. the best node doesn't fit (we don't always check this)
-    //    //    3. we're out of memory
-    //    if (res.prev_link == NULL || res.y + height > context->height || context->free_head == NULL) {
-    //       res.prev_link = NULL;
-    //       return res;
-    //    }
-    //
-    //    // on success, create new node
-    //    node = context->free_head;
-    //    node->x = (stbrp_coord) res.x;
-    //    node->y = (stbrp_coord) (res.y + height);
-    //
-    //    context->free_head = node->next;
-    //
-    //    // insert the new node into the right starting point, and
-    //    // let 'cur' point to the remaining nodes needing to be
-    //    // stiched back in
-    //
-    //    cur = *res.prev_link;
-    //    if (cur->x < res.x) {
-    //       // preserve the existing one, so start testing with the next one
-    //       stbrp_node *next = cur->next;
-    //       cur->next = node;
-    //       cur = next;
-    //    } else {
-    //       *res.prev_link = node;
-    //    }
-    //
-    //    // from here, traverse cur and free the nodes, until we get to one
-    //    // that shouldn't be freed
-    //    while (cur->next && cur->next->x <= res.x + width) {
-    //       stbrp_node *next = cur->next;
-    //       // move the current node to the free list
-    //       cur->next = context->free_head;
-    //       context->free_head = cur;
-    //       cur = next;
-    //    }
-    //
-    //    // stitch the list back in
-    //    node->next = cur;
-    //
-    //    if (cur->x < res.x + width)
-    //       cur->x = (stbrp_coord) (res.x + width);
-    //
-    // #ifdef _DEBUG
-    //    cur = context->active_head;
-    //    while (cur->x < context->width) {
-    //       STBRP_ASSERT(cur->x < cur->next->x);
-    //       cur = cur->next;
-    //    }
-    //    STBRP_ASSERT(cur->next == NULL);
-    //
-    //    {
-    //       int count=0;
-    //       cur = context->active_head;
-    //       while (cur) {
-    //          cur = cur->next;
-    //          ++count;
-    //       }
-    //       cur = context->free_head;
-    //       while (cur) {
-    //          cur = cur->next;
-    //          ++count;
-    //       }
-    //       STBRP_ASSERT(count == context->num_nodes+2);
-    //    }
-    // #endif
-    //
-    //    return res;
-    // }
+    const FindResult = struct {
+        x: c_int = 0,
+        y: c_int = 0,
+        prev_link: ?**SkylineNode = null,
+    };
+
+    fn findBestPos(self: *SkylinePacker, param_w: c_int, h: c_int) FindResult {
+        var best_waste: c_int = 1 << 30;
+        var best_x: c_int = undefined;
+        var best_y: c_int = 1 << 30;
+        var result: FindResult = .{};
+        var tail: *SkylineNode = undefined;
+        var best: ?**SkylineNode = null;
+
+        const w: c_int = (param_w + self.alignment - 1) -
+            param_w % self.alignment;
+        if (w > self.w or h > self.h)
+            return result;
+
+        var node: *SkylineNode = self.active_head;
+        var prev: **SkylineNode = &self.active_head;
+    }
+
+    fn findMinY(
+        self: *SkylinePacker,
+        first: *SkylineNode,
+        x0: c_int,
+        width: c_int,
+        pwaste: *c_int,
+    ) c_int {
+        _ = self;
+        const x1: c_int = x0 + width;
+    }
 };
