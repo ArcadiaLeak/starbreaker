@@ -21,7 +21,7 @@ pub const SkylinePacker = struct {
     alignment: c_int = 0,
     num_nodes: c_int = 0,
     active_head: *SkylineNode = undefined,
-    free_head: *SkylineNode = undefined,
+    free_head: ?*SkylineNode = null,
     extra: [2]SkylineNode = .{ .{}, .{} },
 
     pub fn init(
@@ -61,14 +61,43 @@ pub const SkylinePacker = struct {
         return lhs.was_packed < rhs.was_packed;
     }
 
+    fn rectOriginalOrder(_: void, lhs: SkylineRect, rhs: SkylineRect) bool {
+        return lhs.was_packed < rhs.was_packed;
+    }
+
     pub fn packRects(
         self: *SkylinePacker,
         rects: []SkylineRect,
-    ) !void {
+    ) !bool {
         for (rects, 0..) |*rect, i|
             rect.was_packed = @intCast(i);
         std.mem.sortUnstable(SkylineRect, rects, {}, rectHeightLessThan);
-        _ = self.packRectangle(rects[0].w, rects[0].h);
+
+        for (rects) |*rect| {
+            if (rect.w == 0 or rect.h == 0) {
+                rect.x = 0;
+                rect.y = 0;
+            } else {
+                const result: FindResult = self.packRectangle(rect.w, rect.h);
+                if (result.prev_link == null) {
+                    rect.x = 0x7fffffff;
+                    rect.y = 0x7fffffff;
+                } else {
+                    rect.x = result.x;
+                    rect.y = result.y;
+                }
+            }
+        }
+        std.mem.sortUnstable(SkylineRect, rects, {}, rectOriginalOrder);
+
+        var allRectsPacked: bool = true;
+        for (rects) |*rect| {
+            rect.was_packed = @intFromBool(!(rect.x == 0x7fffffff and
+                rect.y == 0x7fffffff));
+            if (rect.was_packed == 0)
+                allRectsPacked = false;
+        }
+        return allRectsPacked;
     }
 
     const FindResult = struct {
@@ -78,7 +107,58 @@ pub const SkylinePacker = struct {
     };
 
     fn packRectangle(self: *SkylinePacker, w: c_int, h: c_int) FindResult {
-        const result = self.findBestPos(w, h);
+        var result = self.findBestPos(w, h);
+        if (result.prev_link == null or result.y + h > self.h or
+            self.free_head == null)
+        {
+            result.prev_link = null;
+            return result;
+        }
+
+        var node: *SkylineNode = self.free_head.?;
+        node.x = result.x;
+        node.y = result.y + h;
+        self.free_head = node.next;
+
+        var current: *SkylineNode = result.prev_link.?.*;
+        if (current.x < result.x) {
+            const next: ?*SkylineNode = current.next;
+            current.next = node;
+            current = next.?;
+        } else result.prev_link.?.* = node;
+
+        while (current.next) |next| {
+            if (next.x > result.x + w) break;
+            current.next = self.free_head;
+            self.free_head = current;
+            current = next;
+        }
+        node.next = current;
+
+        if (current.x < result.x + w)
+            current.x = result.x + w;
+
+        if (std.debug.runtime_safety) {
+            current = self.active_head;
+            while (current.x < self.w) {
+                std.debug.assert(current.x < current.next.?.x);
+                current = current.next.?;
+            }
+            std.debug.assert(current.next == null);
+
+            var count: c_int = 0;
+            var head_opt: ?*SkylineNode = self.active_head;
+            while (head_opt) |head| {
+                head_opt = head.next;
+                count += 1;
+            }
+            head_opt = self.free_head;
+            while (head_opt) |head| {
+                head_opt = head.next;
+                count += 1;
+            }
+            std.debug.assert(count == self.num_nodes + 2);
+        }
         return result;
     }
 
