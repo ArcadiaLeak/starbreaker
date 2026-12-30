@@ -1,6 +1,7 @@
 const std = @import("std");
 
 const font = @import("font_manager.zig");
+const glyph = @import("glyph_shaping.zig");
 const skyline = @import("skyline_packer.zig");
 const wl = @import("wayland_client.zig");
 const wgpu = @import("wgpu_manager.zig");
@@ -31,13 +32,6 @@ fn iterate(
 }
 
 pub fn main(init: std.process.Init) !void {
-    std.debug.print("All your {s} are belong to us.\n", .{"codebase"});
-
-    const arena: std.mem.Allocator = init.arena.allocator();
-    const args = try init.minimal.args.toSlice(arena);
-    for (args) |arg|
-        std.log.info("arg: {s}", .{arg});
-
     var wayland_client = wl.WaylandClient{};
     try wayland_client.init();
     defer wayland_client.deinit();
@@ -55,8 +49,11 @@ pub fn main(init: std.process.Init) !void {
 
     const atlas_w: c_int = 512;
     const atlas_h: c_int = 512;
-    const nodes = try arena.alloc(skyline.SkylineNode, atlas_w);
-    defer arena.free(nodes);
+    const nodes = try init.gpa.alloc(
+        skyline.SkylineNode,
+        atlas_w,
+    );
+    defer init.gpa.free(nodes);
 
     var skyline_packer = skyline.SkylinePacker{};
     try skyline_packer.init(atlas_w, atlas_h, nodes);
@@ -68,6 +65,20 @@ pub fn main(init: std.process.Init) !void {
         .{ .id = 2, .w = 64, .h = 64 },
     };
     _ = try skyline_packer.packRects(&rects);
+
+    const caption_one = try init.gpa.create(glyph.GlyphShapeItem);
+    caption_one.* = .{};
+    defer init.gpa.destroy(caption_one);
+
+    const caption_two = try init.gpa.create(glyph.GlyphShapeItem);
+    caption_two.* = .{};
+    defer init.gpa.destroy(caption_two);
+
+    caption_one.shape_str = "Hello figure kerning Text";
+    caption_two.shape_str = "The quick brown fox jumps over the lazy dog.";
+
+    // try shape_items.init();
+    // defer shape_items.deinit();
 
     while (wayland_client.running)
         iterate(&wayland_client, &wgpu_manager);
