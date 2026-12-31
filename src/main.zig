@@ -67,15 +67,22 @@ pub fn main(init: std.process.Init) !void {
     _ = try skyline_packer.packRects(&rects);
 
     const caption_one = try init.gpa.create(glyph.GlyphShapeItem);
-    caption_one.* = .{};
     defer init.gpa.destroy(caption_one);
 
     const caption_two = try init.gpa.create(glyph.GlyphShapeItem);
-    caption_two.* = .{};
     defer init.gpa.destroy(caption_two);
 
+    try caption_one.init();
     caption_one.shape_str = "Hello figure kerning Text";
+    try caption_one.reshapeText(font_manager.hb_font.?);
+
+    try caption_two.init();
     caption_two.shape_str = "The quick brown fox jumps over the lazy dog.";
+    try caption_two.reshapeText(font_manager.hb_font.?);
+
+    var shape_items: std.DoublyLinkedList = .{};
+    shape_items.append(&caption_one.list_node);
+    shape_items.append(&caption_two.list_node);
 
     // try shape_items.init();
     // defer shape_items.deinit();
