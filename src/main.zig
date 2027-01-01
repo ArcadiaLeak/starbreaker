@@ -1,7 +1,7 @@
 const std = @import("std");
 
-const font = @import("font_manager.zig");
-const glyph = @import("glyph_shaping.zig");
+const glyph = @import("glyph_shape_obj.zig");
+const typographer = @import("typographer.zig");
 const skyline = @import("skyline_packer.zig");
 const wl = @import("wayland_client.zig");
 const wgpu = @import("wgpu_manager.zig");
@@ -43,7 +43,7 @@ pub fn main(init: std.process.Init) !void {
     );
     defer wgpu_manager.deinit();
 
-    var font_manager = font.FontManager{};
+    var font_manager = typographer.FontManager{};
     try font_manager.init();
     defer font_manager.deinit();
 
@@ -66,10 +66,10 @@ pub fn main(init: std.process.Init) !void {
     };
     _ = try skyline_packer.packRects(&rects);
 
-    const caption_one = try init.gpa.create(glyph.GlyphShapeItem);
+    const caption_one = try init.gpa.create(glyph.GlyphShapeObj);
     defer init.gpa.destroy(caption_one);
 
-    const caption_two = try init.gpa.create(glyph.GlyphShapeItem);
+    const caption_two = try init.gpa.create(glyph.GlyphShapeObj);
     defer init.gpa.destroy(caption_two);
 
     try caption_one.init(init.gpa);
@@ -82,12 +82,12 @@ pub fn main(init: std.process.Init) !void {
     caption_two.shape_str = "The quick brown fox jumps over the lazy dog.";
     try caption_two.reshapeText(font_manager.hb_font.?);
 
-    var shape_items: std.DoublyLinkedList = .{};
-    shape_items.append(&caption_one.list_node);
-    shape_items.append(&caption_two.list_node);
+    var shape_objs: std.DoublyLinkedList = .{};
+    shape_objs.append(&caption_one.list_node);
+    shape_objs.append(&caption_two.list_node);
 
-    // try shape_items.init();
-    // defer shape_items.deinit();
+    // try shape_objs.init();
+    // defer shape_objs.deinit();
 
     while (wayland_client.running)
         iterate(&wayland_client, &wgpu_manager);
