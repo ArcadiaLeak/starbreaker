@@ -72,11 +72,13 @@ pub fn main(init: std.process.Init) !void {
     const caption_two = try init.gpa.create(glyph.GlyphShapeItem);
     defer init.gpa.destroy(caption_two);
 
-    try caption_one.init();
+    try caption_one.init(init.gpa);
+    defer caption_one.deinit();
     caption_one.shape_str = "Hello figure kerning Text";
     try caption_one.reshapeText(font_manager.hb_font.?);
 
-    try caption_two.init();
+    try caption_two.init(init.gpa);
+    defer caption_two.deinit();
     caption_two.shape_str = "The quick brown fox jumps over the lazy dog.";
     try caption_two.reshapeText(font_manager.hb_font.?);
 

@@ -13,6 +13,7 @@ pub fn build(b: *std.Build) void {
     });
 
     exe_module.linkSystemLibrary("freetype", .{});
+    exe_module.linkSystemLibrary("icuuc", .{});
     exe_module.linkSystemLibrary("harfbuzz", .{});
     exe_module.linkSystemLibrary("wayland-client", .{});
     exe_module.linkSystemLibrary("webgpu_dawn", .{});
