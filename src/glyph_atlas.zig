@@ -85,14 +85,14 @@ pub const GlyphAtlas = struct {
         allocator: std.mem.Allocator,
         font_manager: *typographer.FontManager,
         shape_obj: *shape.GlyphShapeObj,
-    ) !bool {
+    ) !usize {
         const buffer_len: c_uint =
             typographer_c.hb_buffer_get_length(shape_obj.hb_buffer);
         const glyph_infos = typographer_c.hb_buffer_get_glyph_infos(
             shape_obj.hb_buffer,
             null,
         )[0..buffer_len];
-        var ever_inserted: bool = false;
+        var items_added: usize = 0;
         for (shape_obj.glyph_steps.items, glyph_infos) |step, glyph_info| {
             const atlas_label = GlyphCacheLabel{
                 .glyph_id = glyph_info.codepoint,
@@ -152,8 +152,8 @@ pub const GlyphAtlas = struct {
                 sorted_idx,
                 atlas_item,
             );
-            ever_inserted = true;
+            items_added += 1;
         }
-        return ever_inserted;
+        return items_added;
     }
 };
