@@ -72,15 +72,15 @@ pub fn main(init: std.process.Init) !void {
     const caption_two = try init.gpa.create(glyph.GlyphShapeObj);
     defer init.gpa.destroy(caption_two);
 
-    try caption_one.init(init.gpa);
-    defer caption_one.deinit();
+    try caption_one.init();
+    defer caption_one.deinit(init.gpa);
     caption_one.shape_str = "Hello figure kerning Text";
-    try caption_one.reshapeText(font_manager.hb_font.?);
+    try caption_one.reshapeText(init.gpa, font_manager.hb_font.?);
 
-    try caption_two.init(init.gpa);
-    defer caption_two.deinit();
+    try caption_two.init();
+    defer caption_two.deinit(init.gpa);
     caption_two.shape_str = "The quick brown fox jumps over the lazy dog.";
-    try caption_two.reshapeText(font_manager.hb_font.?);
+    try caption_two.reshapeText(init.gpa, font_manager.hb_font.?);
 
     var shape_objs: std.DoublyLinkedList = .{};
     shape_objs.append(&caption_one.list_node);
