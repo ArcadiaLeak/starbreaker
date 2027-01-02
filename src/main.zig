@@ -72,7 +72,8 @@ pub fn main(init: std.process.Init) !void {
             init.gpa,
             font_manager.hb_font,
         );
-        try glyph_atlas.ensureSatisfies(
+        _ = try glyph_atlas.ensureSatisfies(
+            init.gpa,
             &font_manager,
             shape_obj,
         );
