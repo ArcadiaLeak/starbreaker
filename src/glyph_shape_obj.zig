@@ -55,8 +55,8 @@ pub const GlyphShapeObj = struct {
     codepoint_infos: std.ArrayList(CodepointInfo) = .empty,
     glyph_steps: std.ArrayList(GlyphCaretStep) = .empty,
 
-    pub fn init(self: *GlyphShapeObj) !void {
-        self.* = .{ .hb_buffer = typographer.hb_buffer_create().? };
+    pub fn init() !GlyphShapeObj {
+        return .{ .hb_buffer = typographer.hb_buffer_create().? };
     }
 
     pub fn deinit(self: *GlyphShapeObj, allocator: std.mem.Allocator) void {
