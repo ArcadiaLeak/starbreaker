@@ -208,11 +208,22 @@ pub const WaylandClient = struct {
 
     pub fn init(self: *WaylandClient) !void {
         try self.initWlDisplay();
+        errdefer self.deinitWlDisplay();
+
         try self.initWlRegistry();
+        errdefer self.deinitWlRegistry();
+
         self.initXdgSurface();
+        errdefer self.deinitXdgSurface();
+
         self.initXdgToplevel();
+        errdefer self.deinitXdgToplevel();
+
         self.initToplevelDecoration();
+        errdefer self.deinitToplevelDecoration();
+
         try self.initFractionalScaleAndViewport();
+        errdefer self.deinitFractionalScaleAndViewport();
 
         wl.wl_surface_commit(self.surface);
         while (!self.configure_done or !self.scale_done)

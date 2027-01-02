@@ -52,19 +52,31 @@ pub fn main(init: std.process.Init) !void {
 
     var caption_one = try glyph.GlyphShapeObj.init();
     defer caption_one.deinit(init.gpa);
-
     caption_one.shape_str = "Hello figure kerning Text";
-    try caption_one.reshapeText(init.gpa, font_manager.hb_font.?);
 
     var caption_two = try glyph.GlyphShapeObj.init();
     defer caption_two.deinit(init.gpa);
-
     caption_two.shape_str = "The quick brown fox jumps over the lazy dog.";
-    try caption_two.reshapeText(init.gpa, font_manager.hb_font.?);
 
     var shape_objs: std.DoublyLinkedList = .{};
     shape_objs.append(&caption_one.list_node);
     shape_objs.append(&caption_two.list_node);
+
+    var shape_iter: ?*std.DoublyLinkedList.Node = shape_objs.first;
+    while (shape_iter) |shape_node| : ({
+        shape_iter = shape_node.next;
+    }) {
+        const shape_obj: *glyph.GlyphShapeObj =
+            @fieldParentPtr("list_node", shape_node);
+        try shape_obj.reshapeText(
+            init.gpa,
+            font_manager.hb_font,
+        );
+        try glyph_atlas.ensureSatisfies(
+            &font_manager,
+            shape_obj,
+        );
+    }
 
     while (wayland_client.running)
         iterate(&wayland_client, &wgpu_manager);

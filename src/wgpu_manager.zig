@@ -152,10 +152,19 @@ pub const WgpuManager = struct {
         wlsurface: ?*wl.wl_surface,
     ) !void {
         try self.initWgpuInstance();
+        errdefer self.deinitWgpuInstance();
+
         try self.initWgpuSurface(wldisplay, wlsurface);
+        errdefer self.deinitWgpuSurface();
+
         try self.initWgpuAdapter();
+        errdefer self.deinitWgpuAdapter();
+
         try self.initWgpuDevice();
+        errdefer self.deinitWgpuDevice();
+
         self.queue = wgpu.wgpuDeviceGetQueue(self.device);
+        errdefer self.deinitWgpuQueue();
 
         var capabilities = wgpu.WGPUSurfaceCapabilities{};
         _ = wgpu.wgpuSurfaceGetCapabilities(

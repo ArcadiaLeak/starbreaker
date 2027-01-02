@@ -1,8 +1,15 @@
 const clib = @import("typographer_extern.zig");
 
+pub fn asBitmapGlyph(ft_glyph: clib.FT_Glyph) !clib.FT_BitmapGlyph {
+    return if (ft_glyph.*.format == clib.FT_GLYPH_FORMAT_BITMAP)
+        @ptrCast(@alignCast(ft_glyph))
+    else
+        error.CastToBitmapGlyphFailed;
+}
+
 pub const FontManager = struct {
     ft_library: clib.FT_Library = null,
-    hb_font: ?*clib.hb_font_t = null,
+    hb_font: *clib.hb_font_t = undefined,
     display_scale: f64 = 1.0,
 
     fn ftNewFace(ft_library: clib.FT_Library) !clib.FT_Face {
@@ -34,6 +41,39 @@ pub const FontManager = struct {
             return error.SetCharSizeFailed;
     }
 
+    pub fn ftGetGlyph(
+        self: *const FontManager,
+        glyph_id: clib.hb_codepoint_t,
+        phase: c_int,
+    ) !clib.FT_Glyph {
+        const ft_face: clib.FT_Face = clib.hb_ft_font_get_ft_face(self.hb_font);
+        var errcode: clib.FT_Error = clib.FT_Load_Glyph(
+            ft_face,
+            glyph_id,
+            clib.FT_LOAD_DEFAULT | clib.FT_LOAD_TARGET_LIGHT,
+        );
+        if (errcode != 0)
+            return error.FTLoadGlyphFailed;
+        var ft_glyph: clib.FT_Glyph = null;
+        errcode = clib.FT_Get_Glyph(ft_face.*.glyph, &ft_glyph);
+        if (errcode != 0)
+            return error.FTGetGlyphFailed;
+        errdefer clib.FT_Done_Glyph(ft_glyph);
+        const origin = clib.FT_Vector{
+            .x = @as(clib.FT_Pos, @intCast(phase)) * 16,
+            .y = 0,
+        };
+        errcode = clib.FT_Glyph_To_Bitmap(
+            &ft_glyph,
+            clib.FT_RENDER_MODE_NORMAL,
+            &origin,
+            1,
+        );
+        if (errcode != 0)
+            return error.FTGlyphToBitmapFailed;
+        return ft_glyph;
+    }
+
     pub fn init(self: *FontManager) !void {
         if (clib.FT_Init_FreeType(&self.ft_library) != 0)
             return error.FreeTypeInitFailed;
@@ -48,8 +88,7 @@ pub const FontManager = struct {
     }
 
     pub fn deinit(self: *FontManager) void {
-        if (self.hb_font) |hb_font| clib.hb_font_destroy(hb_font);
-        self.hb_font = null;
+        clib.hb_font_destroy(self.hb_font);
 
         if (self.ft_library) |ft_library|
             _ = clib.FT_Done_FreeType(ft_library);
