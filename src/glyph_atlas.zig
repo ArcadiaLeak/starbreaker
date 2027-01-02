@@ -9,29 +9,17 @@ const atlas_w: c_int = 512;
 const atlas_h: c_int = 512;
 
 const GlyphAtlasItem = struct {
-    ft_glyph: typo_clib.FT_Glyph,
+    ft_glyph: typo_clib.FT_Glyph = null,
     glyph_id: typo_clib.hb_codepoint_t,
     subpixel_phase: c_int,
     atlas_position: [3]u32 = .{ 0, 0, 0 },
     lsb_delta: f64 = 0,
     rsb_delta: f64 = 0,
 
-    fn init(
-        font_manager: *typographer.FontManager,
-        glyph_id: typo_clib.hb_codepoint_t,
-        phase: c_int,
-    ) !GlyphAtlasItem {
-        const ft_glyph: typo_clib.FT_Glyph =
-            try font_manager.ftGetGlyph(glyph_id, phase);
-        return .{
-            .ft_glyph = ft_glyph,
-            .glyph_id = glyph_id,
-            .subpixel_phase = phase,
-        };
-    }
-
     fn deinit(self: *GlyphAtlasItem) void {
-        typo_clib.FT_Done_Glyph(self.ft_glyph);
+        if (self.ft_glyph) |ft_glyph|
+            typo_clib.FT_Done_Glyph(ft_glyph);
+        self.ft_glyph = null;
     }
 };
 
@@ -68,8 +56,10 @@ pub const GlyphAtlas = struct {
     pub fn deinit(self: *GlyphAtlas) void {
         self.packer.deinit();
         self.arena.allocator().destroy(self.packer);
-
         self.arena.allocator().free(self.packer_nodes);
+
+        for (self.by_insertion.items) |atlas_item|
+            atlas_item.deinit();
         self.arena.deinit();
     }
 
@@ -86,13 +76,10 @@ pub const GlyphAtlas = struct {
             null,
         )[0..buffer_len];
 
-        const atlas_item = try GlyphAtlasItem.init(
-            font_manager,
-            glyph_infos[0].codepoint,
-            0,
-        );
+        const ft_glyph: typo_clib.FT_Glyph =
+            try font_manager.ftGetGlyph(glyph_infos[0].codepoint, 0);
         const bitmap_glyph: typo_clib.FT_BitmapGlyph =
-            try typographer.asBitmapGlyph(atlas_item.ft_glyph);
+            try typographer.asBitmapGlyph(ft_glyph);
         _ = bitmap_glyph;
     }
 };
